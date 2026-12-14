@@ -6,6 +6,7 @@ struct HerdrBarApp: App {
 
     init() {
         if CommandLine.arguments.contains("--dump") { Dump.run() }
+        if CommandLine.arguments.contains("--self-update") { SelfUpdate.run() }
         if let i = CommandLine.arguments.firstIndex(of: "--peek"), i + 1 < CommandLine.arguments.count {
             // Print what peek shows for one terminal.
             let data = (try? HC.run("hc", ["read", CommandLine.arguments[i + 1]])) ?? Data()
@@ -31,7 +32,10 @@ struct HerdrBarApp: App {
             SessionsView(store: store)
         } label: {
             MenuLabel(store: store)
-                .task { store.start() }
+                .task {
+                    store.start()
+                    Updater.shared.start()
+                }
         }
         .menuBarExtraStyle(.window)
     }
@@ -84,6 +88,35 @@ enum Snapshot {
               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { exit(1) }
         try? png.write(to: URL(fileURLWithPath: path))
         exit(0)
+    }
+}
+
+/// `HerdrBar --self-update`: check, download, verify and swap in an update
+/// without the UI or the relaunch, printing each step. For testing the
+/// updater (point HERDR_BAR_UPDATE_URL at a local release file).
+enum SelfUpdate {
+    static func run() -> Never {
+        let done = DispatchSemaphore(value: 0)
+        var code: Int32 = 0
+        Task.detached {
+            let u = Updater.shared
+            do {
+                print("current \(u.currentVersion), updates \(u.isEnabled ? "on" : "off")")
+                guard let release = try await u.fetchLatest() else { print("no installable release"); done.signal(); return }
+                print("latest \(release.version)")
+                guard Updater.isNewer(release.version, than: u.currentVersion) else { print("up to date"); done.signal(); return }
+                let newApp = try await u.prepare(release)
+                print("verified \(newApp.path)")
+                _ = try FileManager.default.replaceItemAt(Bundle.main.bundleURL, withItemAt: newApp)
+                print("installed \(release.version) at \(Bundle.main.bundleURL.path)")
+            } catch {
+                print("refused: \(error.localizedDescription)")
+                code = 2
+            }
+            done.signal()
+        }
+        done.wait()
+        exit(code)
     }
 }
 

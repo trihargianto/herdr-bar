@@ -76,6 +76,8 @@ struct SessionsView: View {
     @AppStorage("showShells") private var showShells = false
     @AppStorage(Store.notifyBlockedKey) private var notifyBlocked = true
     @AppStorage(Store.notifyDoneKey) private var notifyDone = true
+    @AppStorage(Updater.autoInstallKey) private var autoInstallUpdates = true
+    @ObservedObject private var updater = Updater.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var startAtLogin = LoginItem.isEnabled
     @State private var loginError: String?
@@ -131,6 +133,7 @@ struct SessionsView: View {
             if let message = store.error ?? loginError {
                 ErrorBanner(message: message)
             }
+            UpdateBanner(updater: updater)
             content
             Divider()
             footer
@@ -246,6 +249,13 @@ struct SessionsView: View {
                 Divider()
                 Toggle("Notify when an agent needs you", isOn: $notifyBlocked)
                 Toggle("Notify when an agent finishes", isOn: $notifyDone)
+                Divider()
+                Divider()
+                if updater.isEnabled {
+                    Button("Check for Updates…") { updater.check(userInitiated: true) }
+                    Toggle("Install updates automatically", isOn: $autoInstallUpdates)
+                }
+                Text("Herdr Bar \(updater.currentVersion)\(updater.isEnabled ? "" : " (local build, no updates)")")
                 Divider()
                 Toggle("Start at login", isOn: Binding(
                     get: { startAtLogin },
@@ -665,6 +675,66 @@ struct ErrorBanner: View {
         )
         .padding(.horizontal, 10)
         .padding(.top, 10)
+    }
+}
+
+/// Update status under the header: available, installing, up to date, or failed.
+struct UpdateBanner: View {
+    @ObservedObject var updater: Updater
+
+    var body: some View {
+        switch updater.state {
+        case .idle:
+            EmptyView()
+        case .checking:
+            row(tint: .secondary) {
+                ProgressView().controlSize(.mini)
+                Text("Checking for updates…")
+            }
+        case .upToDate:
+            row(tint: .secondary) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("Herdr Bar \(updater.currentVersion) is up to date")
+                Spacer()
+                Button("OK") { updater.dismiss() }.controlSize(.small)
+            }
+        case .available(let version):
+            row(tint: .accentColor) {
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(Color.accentColor)
+                Text("Herdr Bar \(version) is available")
+                Spacer()
+                if let page = updater.release?.page {
+                    Button("What's new") { NSWorkspace.shared.open(page) }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                }
+                Button("Install") { updater.install() }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+            }
+        case .installing(let version):
+            row(tint: .accentColor) {
+                ProgressView().controlSize(.mini)
+                Text("Installing Herdr Bar \(version)…")
+            }
+        case .failed(let message):
+            row(tint: .orange) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(message).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("OK") { updater.dismiss() }.controlSize(.small)
+            }
+        }
+    }
+
+    private func row<Content: View>(tint: Color, @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 8) { content() }
+            .font(.system(size: 11))
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint.opacity(0.1)))
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
     }
 }
 

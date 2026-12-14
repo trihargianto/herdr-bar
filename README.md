@@ -17,6 +17,7 @@ Unofficial and not affiliated with Herdr. It talks to herdr-core only through th
 - **Reply:** send an agent a message from the popover. Shells and blocked agents can't be messaged here, so nothing runs as a command or answers a permission prompt by accident.
 - **Notifications:** when an agent needs you, hits an error, or finishes. Clicking one opens Herdr on it.
 - **Start at login**, from the settings menu.
+- **Updates itself** from GitHub Releases: checks at launch and daily, and installs new versions automatically (or after you click Install, if you turn that off). **Check for Updates…** is in the settings menu.
 
 ## Install
 
@@ -63,6 +64,16 @@ The first time it posts a notification, macOS asks whether to allow them. To sta
 - Clicking a row runs `herdr-app do agent.focus --terminal <t>` (`pane.focus` for shells).
 - `hc` and `herdr-app` are found in `~/.local/bin` (or `HC_INSTALL_DIR`), since apps opened from Finder don't get your shell's PATH.
 
+## Updates
+
+Release builds check `https://api.github.com/repos/trihargianto/herdr-bar/releases/latest` at launch and once a day. An update is installed only if:
+
+- its zip has a valid Ed25519 signature from the release key (the public key is built into the app),
+- the app inside has the same bundle ID and the version the release names, and
+- its code signature verifies.
+
+The app then replaces itself in place and relaunches. Copies built from source don't update themselves.
+
 ## Releasing
 
 ```sh
@@ -70,7 +81,7 @@ The first time it posts a notification, macOS asks whether to allow them. To sta
 ./release.sh 0.2.0 --local   # build the zip only
 ```
 
-Release zips are built for Apple Silicon and Intel, signed ad hoc, and use Herdr Bar's own icon instead of Herdr's.
+Release zips are built for Apple Silicon and Intel, signed ad hoc, and use Herdr Bar's own icon instead of Herdr's. `release.sh` also signs each zip for the updater with the private key at `~/.config/herdr-bar/update-signing-key` (made by `swift scripts/update-key.swift public`). Keep a backup of that key: without it, installed copies can't verify new releases.
 
 ## Debugging
 
@@ -81,6 +92,7 @@ $B --peek t3                       # print what peek shows for terminal t3
 $B --snapshot out.png [--expand]   # render the popover offscreen with live data
 $B --snapshot out.png --demo       # same, with made-up agents
 $B --menu-icon out.png             # render the menu bar silhouette large
+HERDR_BAR_UPDATE_URL=file:///path/latest.json $B --self-update   # run an update without the UI
 ```
 
 The app logs notifications and reconnects to `~/Library/Logs/HerdrBar.log`.

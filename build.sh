@@ -12,6 +12,8 @@
 #   HERDR_APP=/path        where Herdr.app is (default /Applications/Herdr.app)
 #   OUT=build              folder for the app
 #   REGISTER=1             register the app with Launch Services (0 for releases)
+#   UPDATES=1              let the app update itself from GitHub Releases
+#                          (release builds only; off for local builds)
 set -eu
 cd "$(dirname "$0")"
 
@@ -22,6 +24,7 @@ BUNDLE_HERDR_ICON="${BUNDLE_HERDR_ICON:-1}"
 HERDR_APP="${HERDR_APP:-/Applications/Herdr.app}"
 OUT="${OUT:-build}"
 REGISTER="${REGISTER:-1}"
+UPDATES="${UPDATES:-0}"
 APP="$OUT/HerdrBar.app"
 
 # One binary per architecture, then one universal binary.
@@ -51,6 +54,8 @@ else
   cp Resources/HerdrBar.icns "$APP/Contents/Resources/HerdrBar.icns"
 fi
 ICON_KEY="<key>CFBundleIconFile</key><string>$ICON_NAME</string>"
+UPDATES_KEY=""
+[ "$UPDATES" = "1" ] && UPDATES_KEY="<key>HBUpdates</key><true/>"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -62,6 +67,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key><string>local.herdrbar.app</string>
     <key>CFBundleExecutable</key><string>HerdrBar</string>
     $ICON_KEY
+    $UPDATES_KEY
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$BUILD</string>

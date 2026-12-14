@@ -24,12 +24,14 @@ fi
 # Build number from the clock: always higher than any earlier build, so
 # Notification Center refreshes its cached icon.
 VERSION="$VERSION" BUILD="$(date -u +%Y%m%d%H%M)" ARCHS="arm64 x86_64" \
-  BUNDLE_HERDR_ICON=0 OUT=dist/stage REGISTER=0 ./build.sh
+  BUNDLE_HERDR_ICON=0 OUT=dist/stage REGISTER=0 UPDATES=1 ./build.sh
 
 mkdir -p dist
 rm -f "$ZIP"
 # ditto keeps the bundle's signature and attributes intact.
 ditto -c -k --keepParent dist/stage/HerdrBar.app "$ZIP"
+# The app installs an update only with a valid signature from this key.
+swift scripts/update-key.swift sign "$ZIP"
 SHA="$(shasum -a 256 "$ZIP" | cut -d' ' -f1)"
 echo "Zipped $ZIP"
 echo "sha256 $SHA"
@@ -51,6 +53,8 @@ cat > "$NOTES" <<EOF
    \`\`\`
 4. Look for the ram in your menu bar.
 
+Already have Herdr Bar 0.2.0 or later? It updates itself.
+
 Requires macOS 14 or later and Herdr with herdr-core. Runs on Apple Silicon and Intel.
 
 The menu bar shows the Herdr ram, taken from your installed Herdr. The app itself uses Herdr Bar's own icon, since the download doesn't include Herdr's logo.
@@ -61,5 +65,5 @@ EOF
 FLAGS=""
 [ "$MODE" = "--draft" ] && FLAGS="--draft"
 # shellcheck disable=SC2086
-gh release create "$TAG" "$ZIP" --title "Herdr Bar $VERSION" --notes-file "$NOTES" --target "$(git rev-parse HEAD)" $FLAGS
+gh release create "$TAG" "$ZIP" "$ZIP.sig" --title "Herdr Bar $VERSION" --notes-file "$NOTES" --target "$(git rev-parse HEAD)" $FLAGS
 rm -f "$NOTES"
