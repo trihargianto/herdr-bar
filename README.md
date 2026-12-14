@@ -18,13 +18,30 @@ Unofficial and not affiliated with Herdr. It talks to herdr-core only through th
 - **Notifications:** when an agent needs you, hits an error, or finishes. Clicking one opens Herdr on it.
 - **Start at login**, from the settings menu.
 
+## Install
+
+1. Download **HerdrBar-x.y.z.zip** from the [latest release](https://github.com/trihargianto/herdr-bar/releases/latest) and unzip it.
+2. Move **HerdrBar.app** to your Applications folder.
+3. Open it. macOS blocks it the first time, because the app isn't notarized by Apple. Open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to HerdrBar. You only do this once.
+
+   Or, in Terminal:
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/HerdrBar.app
+   ```
+
+4. Look for the ram in your menu bar.
+
+Releases run on Apple Silicon and Intel. They don't include Herdr's icon: the menu bar takes it from your installed Herdr, and notifications show a blank app icon. Build from source to get Herdr's icon on notifications too.
+
 ## Requirements
 
 - macOS 14 or later
 - Herdr with herdr-core (`hc` and `herdr-app` in `~/.local/bin`)
-- Swift 5.9 or later. The Command Line Tools are enough (`xcode-select --install`); Xcode is not needed.
 
-## Build and run
+## Build from source
+
+Needs Swift 5.9 or later. The Command Line Tools are enough (`xcode-select --install`); Xcode is not needed.
 
 ```sh
 git clone https://github.com/trihargianto/herdr-bar.git
@@ -45,6 +62,15 @@ The first time it posts a notification, macOS asks whether to allow them. To sta
 - Task time runs from an agent's move out of idle or done until it's idle or done again. The app keeps these start times across its own restarts.
 - Clicking a row runs `herdr-app do agent.focus --terminal <t>` (`pane.focus` for shells).
 - `hc` and `herdr-app` are found in `~/.local/bin` (or `HC_INSTALL_DIR`), since apps opened from Finder don't get your shell's PATH.
+
+## Releasing
+
+```sh
+./release.sh 0.2.0           # build a universal zip in dist/ and publish release v0.2.0
+./release.sh 0.2.0 --local   # build the zip only
+```
+
+Release zips are built for Apple Silicon and Intel, signed ad hoc, and leave out Herdr's icon.
 
 ## Debugging
 

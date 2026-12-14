@@ -6,9 +6,20 @@ import AppKit
 enum MenuIcon {
     static let ram: NSImage? = make(pointHeight: 16)
 
+    /// Herdr's icon: the copy bundled by a local build, else the one in the
+    /// installed Herdr.app (release downloads don't ship Herdr's logo).
+    static var herdrIcon: NSImage? {
+        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let image = NSImage(contentsOf: url) {
+            return image
+        }
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "dev.herdr.app") else { return nil }
+        let icns = app.appendingPathComponent("Contents/Resources/Herdr.icns")
+        return NSImage(contentsOf: icns) ?? NSWorkspace.shared.icon(forFile: app.path)
+    }
+
     static func make(pointHeight: CGFloat) -> NSImage? {
-        guard let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-              let source = NSImage(contentsOf: url) else { return nil }
+        guard let source = herdrIcon else { return nil }
         let px = 256
         var rect = NSRect(x: 0, y: 0, width: px, height: px)
         guard let cg = source.cgImage(forProposedRect: &rect, context: nil, hints: nil),
