@@ -6,8 +6,9 @@
 #   BUILD=4                build number; raise it when the icon changes, since
 #                          Notification Center caches icons per build
 #   ARCHS="arm64 x86_64"   architectures; default is this Mac's only
-#   BUNDLE_HERDR_ICON=0    leave Herdr's icon out (release zips do); the app
-#                          then loads it from the installed Herdr while running
+#   BUNDLE_HERDR_ICON=0    use Herdr Bar's own icon instead of Herdr's (release
+#                          zips do); the menu bar still takes the ram from the
+#                          installed Herdr while running
 #   HERDR_APP=/path        where Herdr.app is (default /Applications/Herdr.app)
 #   OUT=build              folder for the app
 #   REGISTER=1             register the app with Launch Services (0 for releases)
@@ -35,18 +36,21 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # shellcheck disable=SC2086
 lipo -create $BINS -output "$APP/Contents/MacOS/HerdrBar"
 
-# Herdr's icon is Herdr's logo, so it isn't kept in this repo or shipped in
-# releases. Local builds copy it from the installed app, which also gives
-# notifications an icon.
-ICON_KEY=""
-if [ "$BUNDLE_HERDR_ICON" = "1" ]; then
-  if [ -f "$HERDR_APP/Contents/Resources/Herdr.icns" ]; then
-    cp "$HERDR_APP/Contents/Resources/Herdr.icns" "$APP/Contents/Resources/AppIcon.icns"
-    ICON_KEY="<key>CFBundleIconFile</key><string>AppIcon</string>"
-  else
-    echo "note: $HERDR_APP not found; building without Herdr's icon"
-  fi
+# App icon. Local builds use Herdr's icon, copied from the installed app
+# (it's Herdr's logo, so it isn't kept in this repo or shipped in releases).
+# Releases, or builds without Herdr installed, use Herdr Bar's own icon
+# (Resources/HerdrBar.icns, drawn by scripts/make-icon.swift).
+# The menu bar ram comes from AppIcon.icns or the installed Herdr, never
+# from HerdrBar.icns.
+ICON_NAME="HerdrBar"
+if [ "$BUNDLE_HERDR_ICON" = "1" ] && [ -f "$HERDR_APP/Contents/Resources/Herdr.icns" ]; then
+  cp "$HERDR_APP/Contents/Resources/Herdr.icns" "$APP/Contents/Resources/AppIcon.icns"
+  ICON_NAME="AppIcon"
+else
+  [ "$BUNDLE_HERDR_ICON" = "1" ] && echo "note: $HERDR_APP not found; using Herdr Bar's own icon"
+  cp Resources/HerdrBar.icns "$APP/Contents/Resources/HerdrBar.icns"
 fi
+ICON_KEY="<key>CFBundleIconFile</key><string>$ICON_NAME</string>"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

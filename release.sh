@@ -5,7 +5,7 @@
 #   ./release.sh 0.1.0 --draft   same, as a draft release
 #   ./release.sh 0.1.0 --local   build the zip only
 #
-# The zip holds no Herdr icon (see build.sh) and is signed ad hoc, not
+# The zip uses Herdr Bar's own icon, not Herdr's (see build.sh), and is signed ad hoc, not
 # notarized, so macOS asks people to allow it once (see the release notes).
 set -eu
 cd "$(dirname "$0")"
@@ -21,7 +21,9 @@ if [ "$MODE" != "--local" ] && [ -n "$(git status --porcelain)" ]; then
 fi
 
 # Built apart from build/ so the app you run locally stays as it is.
-VERSION="$VERSION" BUILD="$(git rev-list --count HEAD)" ARCHS="arm64 x86_64" \
+# Build number from the clock: always higher than any earlier build, so
+# Notification Center refreshes its cached icon.
+VERSION="$VERSION" BUILD="$(date -u +%Y%m%d%H%M)" ARCHS="arm64 x86_64" \
   BUNDLE_HERDR_ICON=0 OUT=dist/stage REGISTER=0 ./build.sh
 
 mkdir -p dist
@@ -51,7 +53,7 @@ cat > "$NOTES" <<EOF
 
 Requires macOS 14 or later and Herdr with herdr-core. Runs on Apple Silicon and Intel.
 
-The download doesn't include Herdr's icon: the menu bar uses the one from your installed Herdr. Notifications show a blank app icon; build from source to have Herdr's icon there too.
+The menu bar shows the Herdr ram, taken from your installed Herdr. The app itself uses Herdr Bar's own icon, since the download doesn't include Herdr's logo.
 
 sha256: \`$SHA\`
 EOF

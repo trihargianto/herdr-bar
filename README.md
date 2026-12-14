@@ -32,7 +32,7 @@ Unofficial and not affiliated with Herdr. It talks to herdr-core only through th
 
 4. Look for the ram in your menu bar.
 
-Releases run on Apple Silicon and Intel. They don't include Herdr's icon: the menu bar takes it from your installed Herdr, and notifications show a blank app icon. Build from source to get Herdr's icon on notifications too.
+Releases run on Apple Silicon and Intel. The menu bar shows the Herdr ram, taken from your installed Herdr. The app itself uses Herdr Bar's own icon, since releases don't include Herdr's logo.
 
 ## Requirements
 
@@ -50,7 +50,7 @@ cd herdr-bar
 open build/HerdrBar.app
 ```
 
-`build.sh` builds a release binary, wraps it in `build/HerdrBar.app`, signs it ad hoc, and copies Herdr's icon from `/Applications/Herdr.app` (set `HERDR_APP` if Herdr lives elsewhere). The icon is Herdr's logo, so it isn't kept in this repo.
+`build.sh` builds a release binary, wraps it in `build/HerdrBar.app` and signs it ad hoc. For the app icon it copies Herdr's from `/Applications/Herdr.app` (set `HERDR_APP` if Herdr lives elsewhere); Herdr's icon is their logo, so it isn't kept in this repo. Without Herdr installed, it uses Herdr Bar's own icon, which `scripts/make-icon.swift` draws.
 
 The first time it posts a notification, macOS asks whether to allow them. To start it at login, use the gear menu in the popover. That registers the app where it is, so move it to `/Applications` first if you want it there.
 
@@ -70,7 +70,7 @@ The first time it posts a notification, macOS asks whether to allow them. To sta
 ./release.sh 0.2.0 --local   # build the zip only
 ```
 
-Release zips are built for Apple Silicon and Intel, signed ad hoc, and leave out Herdr's icon.
+Release zips are built for Apple Silicon and Intel, signed ad hoc, and use Herdr Bar's own icon instead of Herdr's.
 
 ## Debugging
 
@@ -87,4 +87,4 @@ The app logs notifications and reconnects to `~/Library/Logs/HerdrBar.log`.
 
 ## License
 
-[MIT](LICENSE). Herdr and its icon belong to their owners.
+[MIT](LICENSE), including Herdr Bar's own icon. Herdr and its icon belong to their owners.
