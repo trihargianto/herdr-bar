@@ -1,0 +1,705 @@
+import SwiftUI
+
+// MARK: - Status
+
+extension Session {
+    /// Section order: needs you, done (finished while you weren't looking),
+    /// working, idle, then plain shells.
+    var priority: Int {
+        switch status {
+        case "blocked", "error": return 0
+        case "done": return 1
+        case "working": return 2
+        case "idle": return 3
+        default: return 4
+        }
+    }
+
+    var statusColor: Color {
+        switch status {
+        case "working": return .blue
+        case "blocked": return .orange
+        case "error": return .red
+        case "done": return .green
+        default: return .secondary
+        }
+    }
+
+    /// Blocked (a prompt is waiting) or errored: the person has to act.
+    var needsYou: Bool { priority == 0 }
+
+    /// What the agent is doing or waiting on, in plain words.
+    var activity: String {
+        switch status {
+        case "blocked":
+            switch statusKind {
+            case "permission": return "Needs permission"
+            case "question": return "Asked a question"
+            case "auth": return "Needs login"
+            default: return statusMessage ?? "Waiting for you"
+            }
+        case "error": return statusMessage.map { "Error: \($0)" } ?? "Error"
+        case "working": return statusMessage ?? "Working"
+        case "done": return "Finished"
+        case "idle": return "Idle"
+        case nil: return "Shell"
+        default: return status ?? ""
+        }
+    }
+
+    /// Hover text with the details the row leaves out.
+    var tooltip: String {
+        var parts = [address]
+        if let agent { parts.append(agent) }
+        if let t = turn, t > 0 { parts.append("turn \(t)") }
+        if let cwd { parts.append((cwd as NSString).abbreviatingWithTildeInPath) }
+        return "Show in Herdr\n" + parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Popover
+
+private struct SnapshotModeKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// True when rendering offscreen (`--snapshot`), where native controls
+    /// such as ProgressView and Menu can't be drawn.
+    var snapshotMode: Bool {
+        get { self[SnapshotModeKey.self] }
+        set { self[SnapshotModeKey.self] = newValue }
+    }
+}
+
+struct SessionsView: View {
+    @ObservedObject var store: Store
+    @Environment(\.snapshotMode) private var snapshot
+    @AppStorage("showShells") private var showShells = false
+    @AppStorage(Store.notifyBlockedKey) private var notifyBlocked = true
+    @AppStorage(Store.notifyDoneKey) private var notifyDone = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var startAtLogin = LoginItem.isEnabled
+    @State private var loginError: String?
+    /// One row open at a time keeps the popover a sensible height.
+    @State private var expanded: String?
+
+    /// Offscreen snapshots can't draw a ScrollView.
+    private let scrolls: Bool
+
+    init(store: Store, initiallyExpanded: String? = nil, scrolls: Bool = true) {
+        self.store = store
+        self.scrolls = scrolls
+        _expanded = State(initialValue: initiallyExpanded)
+    }
+
+    private var visible: [Session] {
+        showShells ? store.sessions : store.agents
+    }
+
+    struct Section: Identifiable {
+        let title: String
+        let color: Color?
+        let symbol: String?
+        let rows: [Session]
+        var id: String { title }
+    }
+
+    /// One section per status, in the order that asks the most of you first.
+    private var sections: [Section] {
+        let past = Date.distantPast
+        func rows(_ keep: (Session) -> Bool) -> [Session] { visible.filter(keep) }
+        return [
+            // Waiting longest first.
+            Section(title: "Needs you", color: .orange, symbol: "hand.raised.fill",
+                    rows: rows(\.needsYou).sorted { ($0.statusSince ?? past) < ($1.statusSince ?? past) }),
+            // Most recently finished first.
+            Section(title: "Done", color: .green, symbol: "checkmark",
+                    rows: rows { $0.status == "done" }.sorted { ($0.statusSince ?? past) > ($1.statusSince ?? past) }),
+            // Longest-running first.
+            Section(title: "Working", color: .blue, symbol: nil,
+                    rows: rows { $0.status == "working" }.sorted { ($0.taskStart ?? past) < ($1.taskStart ?? past) }),
+            Section(title: "Idle", color: nil, symbol: nil,
+                    rows: rows { $0.status == "idle" }.sorted { ($0.statusSince ?? past) > ($1.statusSince ?? past) }),
+            Section(title: "Shells", color: nil, symbol: nil,
+                    rows: rows { !$0.isAgent }.sorted { ($0.space, $0.address) < ($1.space, $1.address) }),
+        ].filter { !$0.rows.isEmpty }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider()
+            if let message = store.error ?? loginError {
+                ErrorBanner(message: message)
+            }
+            content
+            Divider()
+            footer
+        }
+        .frame(width: 400)
+        .onAppear { startAtLogin = LoginItem.isEnabled }
+    }
+
+    @ViewBuilder private var content: some View {
+        if visible.isEmpty {
+            if store.error == nil { emptyState }
+        } else if scrolls && visible.count + (expanded == nil ? 0 : 6) > 8 {
+            // A ScrollView has no height of its own in a menu bar window,
+            // so short lists render as-is and only long ones scroll.
+            ScrollView { list }.frame(height: 480)
+        } else {
+            list
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "moon.zzz")
+                .font(.system(size: 22, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text(showShells ? "No live terminals" : "No agents running")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(sections) { section in
+                VStack(alignment: .leading, spacing: section.title == "Needs you" ? 4 : 2) {
+                    sectionTitle(section.title, color: section.color, symbol: section.symbol)
+                    ForEach(section.rows) { s in row(s) }
+                }
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func sectionTitle(_ title: String, color: Color?, symbol: String?) -> some View {
+        HStack(spacing: 4) {
+            if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .bold)) }
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.4)
+        }
+        .foregroundStyle(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.tertiary))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 2)
+    }
+
+    private func row(_ s: Session) -> some View {
+        SessionRow(
+            store: store,
+            session: s,
+            expanded: expanded == s.address,
+            onToggle: {
+                // Critically damped: settles without bounce.
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
+                    expanded = expanded == s.address ? nil : s.address
+                }
+            }
+        )
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            Text("Herdr")
+                .font(.system(size: 13, weight: .semibold))
+            if !store.connected {
+                Pill(text: "Offline", color: .secondary)
+                    .help("Not connected to herdr-core. Retrying.")
+            }
+            Spacer()
+            if store.blockedCount > 0 {
+                Pill(text: "\(store.blockedCount) need you", color: .orange, solid: true)
+            }
+            if store.doneCount > 0 {
+                Pill(text: "\(store.doneCount) done", color: .green)
+            }
+            if store.workingCount > 0 {
+                Pill(text: "\(store.workingCount) working", color: .blue)
+            }
+            if store.blockedCount == 0 && store.workingCount == 0 && store.doneCount == 0 && !store.agents.isEmpty {
+                Text("All quiet")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 2) {
+            if snapshot {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 24)
+            } else {
+            Menu {
+                Toggle("Show shells", isOn: $showShells)
+                Divider()
+                Toggle("Notify when an agent needs you", isOn: $notifyBlocked)
+                Toggle("Notify when an agent finishes", isOn: $notifyDone)
+                Divider()
+                Toggle("Start at login", isOn: Binding(
+                    get: { startAtLogin },
+                    set: { on in
+                        do {
+                            try LoginItem.set(on)
+                            loginError = nil
+                        } catch {
+                            loginError = "Start at login: \(error.localizedDescription)"
+                        }
+                        startAtLogin = LoginItem.isEnabled
+                    }
+                ))
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 26, height: 24)
+            .help("Settings")
+            }
+
+            Spacer()
+
+            IconButton(symbol: "macwindow", help: "Open Herdr") { store.openHerdr() }
+            IconButton(symbol: "arrow.clockwise", help: "Refresh") { store.refresh() }
+            IconButton(symbol: "power", help: "Quit Herdr Bar") { NSApp.terminate(nil) }
+                .keyboardShortcut("q")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+    }
+}
+
+// MARK: - Row
+
+struct SessionRow: View {
+    @ObservedObject var store: Store
+    let session: Session
+    let expanded: Bool
+    let onToggle: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hover = false
+    /// nil until the first read lands; later reads replace it without a flash.
+    @State private var screen: [String]?
+    @State private var draft = ""
+    @State private var sending = false
+    @State private var sendNote: (text: String, isError: Bool)?
+    @FocusState private var fieldFocused: Bool
+
+    private var isBlocked: Bool { session.status == "blocked" }
+    private var canSend: Bool {
+        !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            summaryRow
+            if expanded {
+                detailPanel
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -4)))
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(rowBackground)
+        .onHover { hover = $0 }
+        // Re-read the screen when the row opens and whenever the agent moves on.
+        .task(id: "\(expanded)-\(session.status ?? "")-\(session.turn ?? 0)") {
+            guard expanded else { return }
+            screen = await store.peek(session)
+        }
+    }
+
+    /// Rows that need the person carry a tinted plate and border, so they
+    /// read as different at a glance, not only by color of a small dot.
+    @ViewBuilder private var rowBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        if session.needsYou {
+            shape
+                .fill(session.statusColor.opacity(hover || expanded ? 0.2 : 0.14))
+                .overlay(shape.strokeBorder(session.statusColor.opacity(0.45), lineWidth: 1))
+        } else {
+            shape.fill(Color.primary.opacity(expanded ? 0.06 : hover ? 0.05 : 0))
+        }
+    }
+
+    private var summaryRow: some View {
+        HStack(spacing: 6) {
+            Button { store.focus(session) } label: {
+                HStack(spacing: 10) {
+                    StatusDot(session: session)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.title)
+                            .font(.system(size: 13, weight: session.needsYou ? .semibold : .medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Text(detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(session.needsYou ? AnyShapeStyle(session.statusColor) : AnyShapeStyle(.secondary))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 6)
+                    // The section, hand and orange plate already say "needs you".
+                    StatusAge(session: session)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(scale: 0.985))
+            .help(session.tooltip)
+
+            Button(action: onToggle) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(expanded || hover ? .secondary : .tertiary)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(scale: 0.9))
+            .help(expanded ? "Hide" : session.isAgent ? "Peek and reply" : "Peek")
+        }
+    }
+
+    private var detailPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            peekBox
+
+            if !session.isAgent {
+                // Text sent to a shell would run as a command: peek only.
+                EmptyView()
+            } else if isBlocked {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                    Text("Waiting on a prompt")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Answer in Herdr") { store.focus(session) }
+                        .controlSize(.small)
+                }
+            } else {
+                replyField
+            }
+
+            if let note = sendNote {
+                Label(note.text, systemImage: note.isError ? "exclamationmark.triangle.fill" : "checkmark")
+                    .font(.system(size: 11))
+                    .foregroundStyle(note.isError ? Color.orange : Color.green)
+                    .transition(.opacity)
+            }
+        }
+        .onAppear { if session.isAgent && !isBlocked { fieldFocused = true } }
+    }
+
+    private var peekBox: some View {
+        Group {
+            if let screen {
+                if screen.isEmpty {
+                    Text(session.isAgent ? "No output yet" : "Nothing on screen")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if session.isAgent {
+                    // Agent output is prose: the system font fits the
+                    // terminal's line width without wrapping again.
+                    Text(Self.dedent(screen).joined(separator: "\n"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(2)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(Array(screen.enumerated()), id: \.offset) { _, line in
+                            Text(line.isEmpty ? " " : line)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+            }
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.black.opacity(0.18))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+    }
+
+    private var replyField: some View {
+        HStack(spacing: 4) {
+            TextField("Message \(session.agent ?? "agent")", text: $draft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .focused($fieldFocused)
+                .disabled(sending)
+                .onSubmit(send)
+            Button(action: send) {
+                Group {
+                    if sending {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.35))
+                    }
+                }
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(scale: 0.9))
+            .disabled(!canSend)
+            .help("Send (Return)")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 3)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(fieldFocused ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.1), lineWidth: 1)
+        )
+    }
+
+    /// Removes the indent every line shares (agents indent their replies).
+    static func dedent(_ lines: [String]) -> [String] {
+        let indent = lines.filter { !$0.isEmpty }
+            .map { $0.prefix { $0 == " " }.count }.min() ?? 0
+        return lines.map { String($0.dropFirst(min(indent, $0.count))) }
+    }
+
+    private func send() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !sending else { return }
+        sending = true
+        sendNote = nil
+        Task {
+            // hc holds a send while a person is mid-draft in that terminal (up to 60 s).
+            let result = await store.send(text, to: session)
+            sending = false
+            switch result {
+            case .success:
+                draft = ""
+                sendNote = ("Sent", false)
+                try? await Task.sleep(for: .seconds(1))
+                screen = await store.peek(session)
+                try? await Task.sleep(for: .seconds(1))
+                withAnimation(.easeOut(duration: 0.2)) {
+                    if sendNote?.isError == false { sendNote = nil }
+                }
+            case .failure(let error):
+                sendNote = ("\(error)", true)
+            }
+        }
+    }
+
+    /// The space, then what's worth knowing beyond the section: what it's
+    /// doing or waiting on, else which agent (or program) it is.
+    private var detail: String {
+        var parts = [session.space]
+        if session.needsYou || session.status == "working" {
+            parts.append(session.activity)
+        } else if let agent = session.agent {
+            parts.append(agent)
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Pieces
+
+/// The row's leading mark: a hand or warning when the agent needs you, the
+/// system spinner while it works, else a dot in the status color.
+struct StatusDot: View {
+    let session: Session
+    @Environment(\.snapshotMode) private var snapshot
+
+    var body: some View {
+        Group {
+            if session.needsYou {
+                Image(systemName: session.status == "error" ? "exclamationmark.triangle.fill" : "hand.raised.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(session.statusColor)
+            } else if session.status == "working" {
+                if snapshot {
+                    // Offscreen rendering can't draw ProgressView: a still arc.
+                    Circle()
+                        .trim(from: 0, to: 0.7)
+                        .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                        .frame(width: 9, height: 9)
+                        .rotationEffect(.degrees(-90))
+                } else {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.8)
+                }
+            } else {
+                Image(systemName: "circle.fill")
+                    .font(.system(size: 7))
+                    .foregroundStyle(session.statusColor)
+            }
+        }
+        .frame(width: 14, height: 14)
+    }
+}
+
+/// The time on the right of a row. Working: how long the task has run,
+/// pauses for prompts included. Blocked: how long it has waited for you.
+/// Otherwise: how long ago it stopped.
+struct StatusAge: View {
+    let session: Session
+
+    var body: some View {
+        if let since = session.status == "working" ? session.taskStart : session.statusSince {
+            TimelineView(.periodic(from: .now, by: 15)) { context in
+                let elapsed = context.date.timeIntervalSince(since)
+                Text(text(elapsed))
+                    .font(.system(size: 11, weight: session.status == "working" ? .medium : .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(session.status == "working" ? .secondary : .tertiary)
+                    .help(help(elapsed, since: since))
+            }
+        }
+    }
+
+    private func text(_ elapsed: TimeInterval) -> String {
+        session.status == "working" ? Self.duration(elapsed) : Self.short(elapsed)
+    }
+
+    private func help(_ elapsed: TimeInterval, since: Date) -> String {
+        let clock = since.formatted(date: .omitted, time: .shortened)
+        switch session.status {
+        case "working":
+            let waited = session.statusSince.map { $0 > since } ?? false
+            return "Working for \(Self.duration(elapsed)), since \(clock)" + (waited ? ", including time waiting for you" : "")
+        case "blocked", "error":
+            return "Waiting since \(clock)"
+        default:
+            return "Stopped at \(clock)"
+        }
+    }
+
+    /// "<1m", "14m", "1h 05m": precise enough to watch a task grow.
+    static func duration(_ seconds: TimeInterval) -> String {
+        let m = Int(seconds / 60)
+        if m < 1 { return "<1m" }
+        if m < 60 { return "\(m)m" }
+        return String(format: "%dh %02dm", m / 60, m % 60)
+    }
+
+    /// "now", "6m", "2h", "3d": for how long ago something happened.
+    static func short(_ seconds: TimeInterval) -> String {
+        let m = Int(seconds / 60)
+        if m < 1 { return "now" }
+        if m < 60 { return "\(m)m" }
+        if m < 60 * 24 { return "\(m / 60)h" }
+        return "\(m / 60 / 24)d"
+    }
+}
+
+/// A small tinted capsule for a count or a status.
+struct Pill: View {
+    let text: String
+    let color: Color
+    /// Solid fill for what needs action; tinted for information.
+    var solid = false
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: solid ? .semibold : .medium))
+            .monospacedDigit()
+            .foregroundStyle(solid ? Color.white : color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(solid ? color : color.opacity(0.15)))
+    }
+}
+
+struct ErrorBanner: View {
+    let message: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: 11))
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.orange.opacity(0.1))
+        )
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+    }
+}
+
+/// Footer icon with a hover plate and press feedback.
+struct IconButton: View {
+    let symbol: String
+    let help: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(hover ? .primary : .secondary)
+                .frame(width: 26, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(hover ? 0.08 : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(scale: 0.92))
+        .onHover { hover = $0 }
+        .help(help)
+    }
+}
+
+/// Instant feedback on press: a slight scale, released quickly.
+struct PressStyle: ButtonStyle {
+    var scale: CGFloat = 0.97
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
