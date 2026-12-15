@@ -1,0 +1,76 @@
+# Publishes a release when a version tag is pushed:
+#
+#   git tag v0.3.0 && git push origin v0.3.0
+#
+# The job runs in the `release` environment, so it waits for a required
+# reviewer to approve it before it can read the update signing key.
+# Setup (once, in the repo's Settings > Environments > release):
+#   - Required reviewers: you
+#   - Deployment branches and tags: selected tags, pattern v*
+#   - Environment secret UPDATE_SIGNING_KEY: the contents of
+#     ~/.config/herdr-bar/update-signing-key
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version from the tag
+        id: version
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Tag $GITHUB_REF_NAME isn't vX.Y.Z"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Show the toolchain
+        run: swift --version
+
+      - name: Install the update signing key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::The release environment has no UPDATE_SIGNING_KEY secret"
+            exit 1
+          fi
+          mkdir -p ~/.config/herdr-bar
+          umask 077
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > ~/.config/herdr-bar/update-signing-key
+
+      # Installed copies only accept zips signed by the key whose public half
+      # is built into the app. A wrong secret would publish a release nobody
+      # can install, so stop before building.
+      - name: Check the key matches the app
+        run: |
+          EXPECTED="$(sed -n 's/.*static let publicKey = "\(.*\)".*/\1/p' Sources/HerdrBar/Updater.swift)"
+          ACTUAL="$(swift scripts/update-key.swift public)"
+          if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "::error::UPDATE_SIGNING_KEY doesn't match Updater.publicKey"
+            exit 1
+          fi
+
+      - name: Build, sign and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./release.sh "${{ steps.version.outputs.version }}"
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f ~/.config/herdr-bar/update-signing-key

@@ -78,6 +78,16 @@ The app then replaces itself in place and relaunches. Copies built from source d
 
 ## Releasing
 
+Push a version tag. GitHub Actions (`.github/workflows/release.yml`) runs `release.sh` on a macOS runner after you approve the run:
+
+```sh
+git tag v0.3.0 && git push origin v0.3.0
+```
+
+The job uses the `release` environment, which holds the signing key as the `UPDATE_SIGNING_KEY` secret and needs a reviewer's approval before it starts. It stops if the key doesn't match the public key built into the app. To set it up once, in **Settings > Environments**, create `release`, add yourself as a required reviewer, limit it to tags matching `v*`, and add the secret with the contents of `~/.config/herdr-bar/update-signing-key`.
+
+To release from your own Mac instead:
+
 ```sh
 ./release.sh 0.2.0           # build a universal zip in dist/ and publish release v0.2.0
 ./release.sh 0.2.0 --local   # build the zip only
