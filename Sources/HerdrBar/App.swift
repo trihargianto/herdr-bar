@@ -22,6 +22,24 @@ struct HerdrBarApp: App {
             }
             exit(1)
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--menu-label"), i + 1 < CommandLine.arguments.count {
+            // Write the menu bar label for a count ("2", "1! ✓3", or none) at 8x, on a
+            // light plate whose edges are the label's bounds.
+            let count = i + 2 < CommandLine.arguments.count ? CommandLine.arguments[i + 2] : ""
+            guard let label = MenuIcon.label(count: count) else { exit(1) }
+            let scale: CGFloat = 8
+            let size = NSSize(width: label.size.width * scale, height: label.size.height * scale)
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height),
+                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            NSColor(white: 0.85, alpha: 1).setFill()
+            NSRect(origin: .zero, size: size).fill()
+            label.draw(in: NSRect(origin: .zero, size: size))
+            NSGraphicsContext.current = nil
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+            exit(0)
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
             Snapshot.run(to: CommandLine.arguments[i + 1], expand: CommandLine.arguments.contains("--expand"))
         }
@@ -46,16 +64,15 @@ struct MenuLabel: View {
     @AppStorage(Store.menuShowsDoneKey) private var showsDone = false
 
     var body: some View {
-        if let ram = MenuIcon.ram {
-            Image(nsImage: ram)
-        } else {
-            Image(systemName: "terminal")
-        }
-        // The menu bar ignores stack spacing, so the gap is a leading space.
         let count = Self.count(blocked: store.blockedCount, working: store.workingCount,
                                done: showsDone ? store.doneCount : 0)
-        if !count.isEmpty {
-            Text(" " + count).monospacedDigit()
+        // One image, never a Text: see MenuIcon.label.
+        if let label = MenuIcon.label(count: count) {
+            Image(nsImage: label)
+        } else {
+            // No Herdr icon to draw the ram from.
+            Image(systemName: "terminal")
+            if !count.isEmpty { Text(count).monospacedDigit() }
         }
     }
 

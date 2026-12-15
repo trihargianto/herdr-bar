@@ -105,6 +105,7 @@ $B --snapshot out.png [--expand]   # render the popover offscreen with live data
 $B --snapshot out.png --demo       # same, with made-up agents
 $B --snapshot out.png --demo-missing   # the setup help shown when hc and herdr-app aren't found
 $B --menu-icon out.png             # render the menu bar silhouette large
+$B --menu-label out.png "1! ✓2"    # render the whole menu bar label (ram and count) at 8x
 HERDR_BAR_UPDATE_URL=file:///path/latest.json $B --self-update   # run an update without the UI
 ```
 

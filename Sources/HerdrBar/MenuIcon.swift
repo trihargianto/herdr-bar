@@ -6,6 +6,33 @@ import AppKit
 enum MenuIcon {
     static let ram: NSImage? = make(pointHeight: 16)
 
+    private static var labels: [String: NSImage] = [:]
+
+    /// The whole menu bar label as one template image: the ram, then the count
+    /// ("2", "1!", "✓1") if any. A SwiftUI Image plus Text becomes the status
+    /// item's image and title, and the button keeps room for a title even when
+    /// there's none, which left a gap after the ram.
+    static func label(count: String) -> NSImage? {
+        guard let ram else { return nil }
+        if count.isEmpty { return ram }
+        if let cached = labels[count] { return cached }
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
+        let text = NSAttributedString(string: count, attributes: [.font: font, .foregroundColor: NSColor.black])
+        let textSize = text.size()
+        let icon = ram.size
+        let gap: CGFloat = 3
+        let height = max(icon.height, ceil(textSize.height))
+        let size = NSSize(width: ceil(icon.width + gap + textSize.width), height: height)
+        let image = NSImage(size: size, flipped: false) { _ in
+            ram.draw(in: NSRect(x: 0, y: (height - icon.height) / 2, width: icon.width, height: icon.height))
+            text.draw(at: NSPoint(x: icon.width + gap, y: (height - textSize.height) / 2))
+            return true
+        }
+        image.isTemplate = true
+        labels[count] = image
+        return image
+    }
+
     /// Herdr's icon: the copy bundled by a local build, else the one in the
     /// installed Herdr.app (release downloads don't ship Herdr's logo).
     static var herdrIcon: NSImage? {

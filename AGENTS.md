@@ -26,6 +26,7 @@ $B --dump                                  # sessions as the app parses them
 $B --peek t3                               # what Peek shows for terminal t3
 $B --snapshot out.png [--expand] [--demo] [--demo-blocked] [--demo-missing]   # render the popover offscreen (dark mode, 2x); --demo-missing shows the setup screen
 $B --menu-icon out.png                     # menu bar silhouette, large
+$B --menu-label out.png "1! ✓2"            # whole menu bar label at 8x; the label is one template image (MenuIcon.label), never Image + Text
 HERDR_BAR_UPDATE_URL=file:///path/latest.json $B --self-update   # run the updater headless
 ```
 
