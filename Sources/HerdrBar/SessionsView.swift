@@ -151,16 +151,22 @@ struct SessionsView: View {
             footer
         }
         .frame(width: 400)
+        .background { if !snapshot { PinWindowTop() } }
         .onAppear { startAtLogin = LoginItem.isEnabled }
+    }
+
+    /// The tallest the list may be: leaves room for the header, footer and
+    /// menu bar on this screen, so the popover never runs off it.
+    private var listMaxHeight: CGFloat {
+        let screen = NSScreen.main?.visibleFrame.height ?? 800
+        return max(240, min(620, screen - 140))
     }
 
     @ViewBuilder private var content: some View {
         if visible.isEmpty {
             if store.error == nil { emptyState }
-        } else if scrolls && visible.count + (expanded == nil ? 0 : 6) > 8 {
-            // A ScrollView has no height of its own in a menu bar window,
-            // so short lists render as-is and only long ones scroll.
-            ScrollView { list }.frame(height: 480)
+        } else if scrolls {
+            FitScroll(maxHeight: listMaxHeight) { list }
         } else {
             list
         }
@@ -320,6 +326,8 @@ struct SessionRow: View {
     let onToggle: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Offscreen snapshots can't draw a ScrollView.
+    @Environment(\.snapshotMode) private var snapshot
     @State private var hover = false
     /// nil until the first read lands; later reads replace it without a flash.
     @State private var screen: [String]?
@@ -448,7 +456,32 @@ struct SessionRow: View {
         .onAppear { if session.isAgent && !isBlocked { fieldFocused = true } }
     }
 
-    private var peekBox: some View {
+    /// Long output scrolls inside the box, starting at its end, so an open row
+    /// never pushes the popover off the screen.
+    @ViewBuilder private var peekBox: some View {
+        if snapshot {
+            peekPlate
+        } else {
+            FitScroll(maxHeight: 220, startAtBottom: true) { peekContent }
+                .padding(8)
+                .background(peekBackground)
+        }
+    }
+
+    private var peekPlate: some View {
+        peekContent.padding(8).background(peekBackground)
+    }
+
+    private var peekBackground: some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(Color.black.opacity(0.18))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            )
+    }
+
+    private var peekContent: some View {
         Group {
             if let screen {
                 if screen.isEmpty {
@@ -484,15 +517,6 @@ struct SessionRow: View {
                     .frame(maxWidth: .infinity, minHeight: 48)
             }
         }
-        .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.black.opacity(0.18))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-        )
     }
 
     private var replyField: some View {
@@ -832,6 +856,35 @@ struct UpdateBanner: View {
             .padding(.horizontal, 10)
             .padding(.top, 10)
     }
+}
+
+/// A ScrollView as tall as its content, up to `maxHeight`. In a menu bar
+/// window a ScrollView has no height of its own, so this measures the content
+/// and sets the height: short content shows whole, long content scrolls.
+struct FitScroll<Content: View>: View {
+    let maxHeight: CGFloat
+    /// Start scrolled to the end (for terminal output).
+    var startAtBottom = false
+    @ViewBuilder let content: () -> Content
+    @State private var contentHeight: CGFloat = 0
+
+    var body: some View {
+        ScrollView(.vertical) {
+            content()
+                .background(GeometryReader { g in
+                    Color.clear.preference(key: ContentHeightKey.self, value: g.size.height)
+                })
+        }
+        .defaultScrollAnchor(startAtBottom ? .bottom : .top)
+        .scrollIndicators(contentHeight > maxHeight ? .automatic : .never)
+        .frame(height: min(contentHeight, maxHeight))
+        .onPreferenceChange(ContentHeightKey.self) { contentHeight = $0 }
+    }
+}
+
+private struct ContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// Footer icon with a hover plate and press feedback.
