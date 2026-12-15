@@ -67,6 +67,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         // Return at once: a send can take up to a minute and runs on its own.
         defer { completionHandler() }
         guard let address = response.notification.request.content.userInfo["address"] as? String else { return }
+        Log.write("notification clicked \(address) action=\(response.actionIdentifier)")
         switch response.actionIdentifier {
         case Self.replyAction:
             guard let text = (response as? UNTextInputNotificationResponse)?.userText else { return }

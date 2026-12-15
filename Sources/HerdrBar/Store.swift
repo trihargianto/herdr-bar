@@ -321,6 +321,13 @@ final class Store: ObservableObject {
     }
 
     func openHerdr() {
+        // Since macOS 14 an app may bring another to the front only while it's
+        // active itself and hands over focus. From the popover this app is
+        // active; from a notification click it isn't, so take focus first
+        // (the click allows that), then pass it to Herdr. Without this, Herdr
+        // stays in the background when a notification is clicked.
+        NSApp.activate()
+        NSApp.yieldActivation(toApplicationWithBundleIdentifier: "dev.herdr.app")
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "dev.herdr.app") {
             NSWorkspace.shared.openApplication(at: url, configuration: .init())
         }
