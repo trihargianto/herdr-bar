@@ -85,6 +85,12 @@ struct SessionsView: View {
     @State private var loginError: String?
     /// One row open at a time keeps the popover a sensible height.
     @State private var expanded: String?
+    @State private var refreshTurns = 0
+    /// Lets a row glide from one section to another when its status changes.
+    @Namespace private var rowSpace
+    /// Agents that just finished or just started needing you, for a moment:
+    /// their mark plays a cue as the row lands in its new section.
+    @State private var cues: Set<String> = []
 
     /// Offscreen snapshots can't draw a ScrollView.
     private let scrolls: Bool
@@ -152,6 +158,8 @@ struct SessionsView: View {
         }
         .frame(width: 400)
         .background { if !snapshot { PinWindowTop() } }
+        .onChange(of: Set(store.agents.filter(\.isDone).map(\.address))) { old, new in cue(new.subtracting(old)) }
+        .onChange(of: Set(store.agents.filter(\.needsYou).map(\.address))) { old, new in cue(new.subtracting(old)) }
         .onAppear { startAtLogin = LoginItem.isEnabled }
     }
 
@@ -190,7 +198,11 @@ struct SessionsView: View {
             ForEach(sections) { section in
                 VStack(alignment: .leading, spacing: section.title == "Needs you" ? 4 : 2) {
                     sectionTitle(section)
-                    ForEach(section.rows) { s in row(s) }
+                    ForEach(section.rows) { s in
+                        row(s)
+                            .matchedGeometryEffect(id: s.address, in: rowSpace)
+                            .transition(.opacity)
+                    }
                 }
             }
         }
@@ -198,6 +210,22 @@ struct SessionsView: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+        // Only a change of order or membership animates, not every refresh.
+        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: layoutKey)
+    }
+
+    private func cue(_ addresses: Set<String>) {
+        guard !addresses.isEmpty, !reduceMotion else { return }
+        cues.formUnion(addresses)
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            cues.subtract(addresses)
+        }
+    }
+
+    /// Which rows sit in which section, in order.
+    private var layoutKey: [String] {
+        sections.flatMap { [$0.id] + $0.rows.map(\.address) }
     }
 
     private func sectionTitle(_ section: Section) -> some View {
@@ -225,6 +253,7 @@ struct SessionsView: View {
             store: store,
             session: s,
             expanded: expanded == s.address,
+            cue: cues.contains(s.address),
             onToggle: {
                 // Critically damped: settles without bounce.
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
@@ -245,21 +274,31 @@ struct SessionsView: View {
             Spacer()
             if store.blockedCount > 0 {
                 Pill(text: "\(store.blockedCount) need you", color: .orange, solid: true)
+                    .transition(pillTransition)
             }
             if store.doneCount > 0 {
                 Pill(text: "\(store.doneCount) done", color: .green)
+                    .transition(pillTransition)
             }
             if store.workingCount > 0 {
                 Pill(text: "\(store.workingCount) working", color: .blue)
+                    .transition(pillTransition)
             }
             if store.blockedCount == 0 && store.workingCount == 0 && store.doneCount == 0 && !store.agents.isEmpty {
                 Text("All quiet")
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
+                    .transition(.opacity)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3),
+                   value: [store.blockedCount, store.doneCount, store.workingCount])
+    }
+
+    private var pillTransition: AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity)
     }
 
     private var footer: some View {
@@ -308,7 +347,11 @@ struct SessionsView: View {
             Spacer()
 
             IconButton(symbol: "macwindow", help: "Open Herdr") { store.openHerdr() }
-            IconButton(symbol: "arrow.clockwise", help: "Refresh") { store.refresh() }
+            IconButton(symbol: "arrow.clockwise", help: "Refresh",
+                       rotation: .degrees(Double(refreshTurns) * 360)) {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.5)) { refreshTurns += 1 }
+                store.refresh()
+            }
             IconButton(symbol: "power", help: "Quit Herdr Bar") { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
         }
@@ -323,6 +366,7 @@ struct SessionRow: View {
     @ObservedObject var store: Store
     let session: Session
     let expanded: Bool
+    var cue = false
     let onToggle: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -352,7 +396,9 @@ struct SessionRow: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(rowBackground)
-        .onHover { hover = $0 }
+        .onHover { on in
+            withAnimation(reduceMotion ? nil : .easeOut(duration: on ? 0.1 : 0.2)) { hover = on }
+        }
         // Re-read the screen when the row opens and whenever the agent moves on.
         .task(id: "\(expanded)-\(session.status ?? "")-\(session.turn ?? 0)") {
             guard expanded else { return }
@@ -377,7 +423,7 @@ struct SessionRow: View {
         HStack(spacing: 6) {
             Button { store.focus(session) } label: {
                 HStack(spacing: 10) {
-                    StatusDot(session: session)
+                    StatusDot(session: session, cue: cue)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(session.title)
                             .font(.system(size: 13, weight: session.needsYou ? .semibold : .medium))
@@ -450,7 +496,7 @@ struct SessionRow: View {
                 Label(note.text, systemImage: note.isError ? "exclamationmark.triangle.fill" : "checkmark")
                     .font(.system(size: 11))
                     .foregroundStyle(note.isError ? Color.orange : Color.green)
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -3)))
             }
         }
         .onAppear { if session.isAgent && !isBlocked { fieldFocused = true } }
@@ -576,7 +622,7 @@ struct SessionRow: View {
             switch result {
             case .success:
                 draft = ""
-                sendNote = ("Sent", false)
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { sendNote = ("Sent", false) }
                 try? await Task.sleep(for: .seconds(1))
                 screen = await store.peek(session)
                 try? await Task.sleep(for: .seconds(1))
@@ -608,14 +654,56 @@ struct SessionRow: View {
 /// system spinner while it works, else a dot in the status color.
 struct StatusDot: View {
     let session: Session
+    /// Play the finish ring or the hand bounce: the row just got here.
+    var cue = false
     @Environment(\.snapshotMode) private var snapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Bumped when an agent finishes while the popover is open: one ring
+    /// spreads from the dot.
+    @State private var pings = 0
+    /// Bumped when the agent starts needing you, to bounce the hand once.
+    @State private var nudge = 0
+
+    private struct Ring {
+        var scale: CGFloat = 1
+        var opacity: Double = 0
+    }
 
     var body: some View {
+        mark
+            .frame(width: 14, height: 14)
+            .background {
+                Circle()
+                    .stroke(session.statusColor, lineWidth: 1.5)
+                    .frame(width: 8, height: 8)
+                    .keyframeAnimator(initialValue: Ring(), trigger: pings) { ring, value in
+                        ring.scaleEffect(value.scale).opacity(value.opacity)
+                    } keyframes: { _ in
+                        KeyframeTrack(\.scale) {
+                            LinearKeyframe(1, duration: 0)
+                            CubicKeyframe(2.8, duration: 0.9)
+                        }
+                        KeyframeTrack(\.opacity) {
+                            LinearKeyframe(0.9, duration: 0)
+                            CubicKeyframe(0, duration: 0.9)
+                        }
+                    }
+            }
+            .onAppear { if cue { play() } }
+            .onChange(of: cue) { _, on in if on { play() } }
+    }
+
+    private func play() {
+        if session.needsYou { nudge += 1 } else if session.isDone { pings += 1 }
+    }
+
+    @ViewBuilder private var mark: some View {
         Group {
             if session.needsYou {
                 Image(systemName: session.status == "error" ? "exclamationmark.triangle.fill" : "hand.raised.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(session.statusColor)
+                    .symbolEffect(.bounce, options: .speed(1.2), value: nudge)
             } else if session.status == "working" {
                 if snapshot {
                     // Offscreen rendering can't draw ProgressView: a still arc.
@@ -635,7 +723,9 @@ struct StatusDot: View {
                     .foregroundStyle(session.statusColor)
             }
         }
-        .frame(width: 14, height: 14)
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
+        .id(session.needsYou ? "needs" : session.status ?? "shell")
+        .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.3), value: session.status)
     }
 }
 
@@ -704,6 +794,7 @@ struct Pill: View {
         Text(text)
             .font(.system(size: 10.5, weight: solid ? .semibold : .medium))
             .monospacedDigit()
+            .contentTransition(.numericText())
             .foregroundStyle(solid ? Color.white : color)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
@@ -891,6 +982,7 @@ private struct ContentHeightKey: PreferenceKey {
 struct IconButton: View {
     let symbol: String
     let help: String
+    var rotation: Angle = .zero
     let action: () -> Void
     @State private var hover = false
 
@@ -898,6 +990,7 @@ struct IconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
+                .rotationEffect(rotation)
                 .foregroundStyle(hover ? .primary : .secondary)
                 .frame(width: 26, height: 24)
                 .background(
@@ -907,7 +1000,7 @@ struct IconButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle(scale: 0.92))
-        .onHover { hover = $0 }
+        .onHover { on in withAnimation(.easeOut(duration: on ? 0.1 : 0.2)) { hover = on } }
         .help(help)
     }
 }
