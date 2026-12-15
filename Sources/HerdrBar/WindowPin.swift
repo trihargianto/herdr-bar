@@ -24,21 +24,41 @@ struct PinWindowTop: NSViewRepresentable {
         private(set) weak var window: NSWindow?
         /// Where the top edge sits when the popover opens.
         private var top: CGFloat?
+        private var wasVisible = false
         private var observers: [NSObjectProtocol] = []
 
         func attach(to window: NSWindow?) {
             guard let window, self.window == nil else { return }
             self.window = window
-            top = window.frame.maxY
+            wasVisible = window.isVisible
+            capture(window)
             let center = NotificationCenter.default
-            // Each time the popover opens, AppKit places it under the menu bar item.
-            observers.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-                self?.top = window.frame.maxY
+            // The top is captured only when the popover is shown, where AppKit
+            // has just placed it under the menu bar item. Not on becoming key:
+            // opening a row focuses its reply field, which makes the window key
+            // in the middle of a resize, and capturing then pinned the popover
+            // lower each time.
+            observers.append(center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                let visible = window.occlusionState.contains(.visible)
+                if visible && !self.wasVisible { self.capture(window) }
+                self.wasVisible = visible
             })
             observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
                 guard let top = self?.top, abs(window.frame.maxY - top) > 0.5 else { return }
                 window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
             })
+        }
+
+        /// The popover hangs from the menu bar, so a top well below it is a
+        /// frame caught mid-move: use the menu bar's bottom edge instead.
+        private func capture(_ window: NSWindow) {
+            let current = window.frame.maxY
+            guard let menuBarBottom = window.screen?.visibleFrame.maxY else {
+                top = current
+                return
+            }
+            top = (current < menuBarBottom - 24 || current > menuBarBottom + 1) ? menuBarBottom : current
         }
 
         deinit { observers.forEach(NotificationCenter.default.removeObserver) }
