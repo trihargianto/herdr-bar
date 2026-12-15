@@ -18,6 +18,9 @@ struct Session: Identifiable, Hashable {
     /// When the current task began: the move from idle/done to working, kept
     /// through pauses for prompts. Set by the Store, not by herdr-core.
     var taskStart: Date? = nil
+    /// Done, and the person marked it seen (or opened it). Set by the Store;
+    /// herdr-core still reports "done".
+    var seen = false
     let turn: Int?
     let `where`: String?
     let name: String?
@@ -45,6 +48,9 @@ struct Session: Identifiable, Hashable {
 
     /// Agents report a status (OSC 7501); plain programs never do.
     var isAgent: Bool { status != nil }
+
+    /// Finished and not yet seen: what the Done section and its count show.
+    var isDone: Bool { status == "done" && !seen }
 }
 
 /// The parts of herdr-core's Terminal record the app uses.

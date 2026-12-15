@@ -43,6 +43,7 @@ struct HerdrBarApp: App {
 
 struct MenuLabel: View {
     @ObservedObject var store: Store
+    @AppStorage(Store.menuShowsDoneKey) private var showsDone = false
 
     var body: some View {
         if let ram = MenuIcon.ram {
@@ -50,13 +51,25 @@ struct MenuLabel: View {
         } else {
             Image(systemName: "terminal")
         }
-        // Count of what needs you ("!") wins over the count of working agents.
         // The menu bar ignores stack spacing, so the gap is a leading space.
-        if store.blockedCount > 0 {
-            Text(" \(store.blockedCount)!").monospacedDigit()
-        } else if store.workingCount > 0 {
-            Text(" \(store.workingCount)").monospacedDigit()
+        let count = Self.count(blocked: store.blockedCount, working: store.workingCount,
+                               done: showsDone ? store.doneCount : 0)
+        if !count.isEmpty {
+            Text(" " + count).monospacedDigit()
         }
+    }
+
+    /// Count of what needs you ("1!") wins over the count of working agents
+    /// ("2"). Finished, not yet seen agents add "✓1" when that's turned on.
+    static func count(blocked: Int, working: Int, done: Int) -> String {
+        var parts: [String] = []
+        if blocked > 0 {
+            parts.append("\(blocked)!")
+        } else if working > 0 {
+            parts.append("\(working)")
+        }
+        if done > 0 { parts.append("✓\(done)") }
+        return parts.joined(separator: " ")
     }
 }
 
@@ -77,7 +90,13 @@ enum Snapshot {
                               statusSince: Date().addingTimeInterval(-360),
                               turn: s.turn, where: s.where, name: s.name)
         }
-        store.load(list)
+        // --demo-missing: the setup help shown when hc and herdr-app aren't found.
+        // The Store drops the list when tools are missing; so does the snapshot.
+        if CommandLine.arguments.contains("--demo-missing") {
+            store.load([], missingTools: ["hc", "herdr-app"])
+        } else {
+            store.load(list)
+        }
         let view = SessionsView(store: store, initiallyExpanded: expand ? store.agents.first?.address : nil, scrolls: false)
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, .dark)
@@ -125,10 +144,11 @@ enum Demo {
     static var sessions: [Session] {
         func ago(_ minutes: Double) -> Date { Date().addingTimeInterval(-minutes * 60) }
         func s(_ address: String, _ agent: String, _ status: String, _ space: String, _ tab: String,
-               kind: String? = nil, message: String? = nil, since: Double, task: Double? = nil) -> Session {
+               kind: String? = nil, message: String? = nil, since: Double, task: Double? = nil,
+               seen: Bool = false) -> Session {
             Session(address: address, agent: agent, cwd: "~/code/\(space)", state: "live", status: status,
                     statusKind: kind, statusMessage: message, statusSince: ago(since),
-                    taskStart: task.map(ago), turn: 3, where: "\(space) / 1 · \(tab)", name: nil)
+                    taskStart: task.map(ago), seen: seen, turn: 3, where: "\(space) / 1 · \(tab)", name: nil)
         }
         return [
             s("t3", "claude-code", "blocked", "api", "Rate limiter", kind: "permission", since: 4, task: 22),
@@ -136,6 +156,8 @@ enum Demo {
             s("t2", "claude-code", "working", "api", "Fix flaky auth tests", message: "Running pnpm test auth", since: 1, task: 38),
             s("t9", "claude-code", "working", "docs", "Migration guide", message: "Editing docs/migrate.md", since: 0, task: 6),
             s("t5", "codex", "idle", "web", "Navbar polish", since: 75),
+            // Finished and marked seen: shows under Idle.
+            s("t4", "claude-code", "done", "docs", "Changelog", since: 40, seen: true),
         ]
     }
 }

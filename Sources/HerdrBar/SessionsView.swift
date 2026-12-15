@@ -8,7 +8,8 @@ extension Session {
     var priority: Int {
         switch status {
         case "blocked", "error": return 0
-        case "done": return 1
+        // Seen: sorted with idle, since nothing is left to look at.
+        case "done": return seen ? 3 : 1
         case "working": return 2
         case "idle": return 3
         default: return 4
@@ -20,7 +21,7 @@ extension Session {
         case "working": return .blue
         case "blocked": return .orange
         case "error": return .red
-        case "done": return .green
+        case "done": return seen ? .secondary : .green
         default: return .secondary
         }
     }
@@ -76,6 +77,7 @@ struct SessionsView: View {
     @AppStorage("showShells") private var showShells = false
     @AppStorage(Store.notifyBlockedKey) private var notifyBlocked = true
     @AppStorage(Store.notifyDoneKey) private var notifyDone = true
+    @AppStorage(Store.menuShowsDoneKey) private var menuShowsDone = false
     @AppStorage(Updater.autoInstallKey) private var autoInstallUpdates = true
     @ObservedObject private var updater = Updater.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -102,6 +104,8 @@ struct SessionsView: View {
         let color: Color?
         let symbol: String?
         let rows: [Session]
+        /// A small text button on the right of the title.
+        var action: (label: String, help: String, run: () -> Void)? = nil
         var id: String { title }
     }
 
@@ -115,12 +119,13 @@ struct SessionsView: View {
                     rows: rows(\.needsYou).sorted { ($0.statusSince ?? past) < ($1.statusSince ?? past) }),
             // Most recently finished first.
             Section(title: "Done", color: .green, symbol: "checkmark",
-                    rows: rows { $0.status == "done" }.sorted { ($0.statusSince ?? past) > ($1.statusSince ?? past) }),
+                    rows: rows(\.isDone).sorted { ($0.statusSince ?? past) > ($1.statusSince ?? past) },
+                    action: ("Mark all seen", "Move these to Idle", { store.markAllSeen() })),
             // Longest-running first.
             Section(title: "Working", color: .blue, symbol: nil,
                     rows: rows { $0.status == "working" }.sorted { ($0.taskStart ?? past) < ($1.taskStart ?? past) }),
             Section(title: "Idle", color: nil, symbol: nil,
-                    rows: rows { $0.status == "idle" }.sorted { ($0.statusSince ?? past) > ($1.statusSince ?? past) }),
+                    rows: rows { $0.status == "idle" || ($0.status == "done" && $0.seen) }.sorted { ($0.statusSince ?? past) > ($1.statusSince ?? past) }),
             Section(title: "Shells", color: nil, symbol: nil,
                     rows: rows { !$0.isAgent }.sorted { ($0.space, $0.address) < ($1.space, $1.address) }),
         ].filter { !$0.rows.isEmpty }
@@ -130,11 +135,18 @@ struct SessionsView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            if let message = store.error ?? loginError {
-                ErrorBanner(message: message)
+            if !store.missingTools.isEmpty {
+                // Without the tools nothing below can work: setup help replaces
+                // the list and the raw "not found" error.
+                SetupView(store: store, missing: store.missingTools)
+                UpdateBanner(updater: updater)
+            } else {
+                if let message = store.error ?? loginError {
+                    ErrorBanner(message: message)
+                }
+                UpdateBanner(updater: updater)
+                content
             }
-            UpdateBanner(updater: updater)
-            content
             Divider()
             footer
         }
@@ -171,7 +183,7 @@ struct SessionsView: View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(sections) { section in
                 VStack(alignment: .leading, spacing: section.title == "Needs you" ? 4 : 2) {
-                    sectionTitle(section.title, color: section.color, symbol: section.symbol)
+                    sectionTitle(section)
                     ForEach(section.rows) { s in row(s) }
                 }
             }
@@ -182,14 +194,22 @@ struct SessionsView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func sectionTitle(_ title: String, color: Color?, symbol: String?) -> some View {
+    private func sectionTitle(_ section: Section) -> some View {
         HStack(spacing: 4) {
-            if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .bold)) }
-            Text(title.uppercased())
+            if let symbol = section.symbol { Image(systemName: symbol).font(.system(size: 9, weight: .bold)) }
+            Text(section.title.uppercased())
                 .font(.system(size: 10, weight: .semibold))
                 .tracking(0.4)
+            Spacer(minLength: 0)
+            if let action = section.action {
+                Button(action.label, action: action.run)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .help(action.help)
+            }
         }
-        .foregroundStyle(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.tertiary))
+        .foregroundStyle(section.color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.tertiary))
         .padding(.horizontal, 10)
         .padding(.bottom, 2)
     }
@@ -249,7 +269,7 @@ struct SessionsView: View {
                 Divider()
                 Toggle("Notify when an agent needs you", isOn: $notifyBlocked)
                 Toggle("Notify when an agent finishes", isOn: $notifyDone)
-                Divider()
+                Toggle("Show finished count in menu bar", isOn: $menuShowsDone)
                 Divider()
                 if updater.isEnabled {
                     Button("Check for Updates…") { updater.check(userInitiated: true) }
@@ -369,6 +389,18 @@ struct SessionRow: View {
             }
             .buttonStyle(PressStyle(scale: 0.985))
             .help(session.tooltip)
+
+            if session.isDone {
+                Button { store.markSeen([session]) } label: {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(hover ? .secondary : .tertiary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle(scale: 0.9))
+                .help("Mark as seen (moves it to Idle)")
+            }
 
             Button(action: onToggle) {
                 Image(systemName: "chevron.right")
@@ -652,6 +684,70 @@ struct Pill: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(Capsule().fill(solid ? color : color.opacity(0.15)))
+    }
+}
+
+/// Shown instead of the list when `hc` or `herdr-app` can't be found.
+struct SetupView: View {
+    @ObservedObject var store: Store
+    let missing: [String]
+
+    private var herdrApp: URL? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: "dev.herdr.app")
+    }
+
+    private var tools: String {
+        missing.map { "`\($0)`" }.joined(separator: " and ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "wrench.and.screwdriver")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.orange)
+                Text("Herdr Bar needs herdr-core")
+                    .font(.system(size: 13, weight: .semibold))
+            }
+
+            Text(.init("Couldn't find \(tools). Herdr installs them in `~/.local/bin` with herdr-core."
+                       + (herdrApp == nil ? " Herdr doesn't seem to be installed on this Mac." : "")))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Looked in")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                ForEach(HC.searchDirs, id: \.self) { dir in
+                    Text((dir as NSString).abbreviatingWithTildeInPath)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                Text("and your PATH")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+            }
+
+            Text("This clears by itself once they're found.")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+
+            HStack(spacing: 8) {
+                Spacer()
+                if herdrApp != nil {
+                    Button("Open Herdr") { store.openHerdr() }
+                        .controlSize(.small)
+                }
+                Button("Check Again") { store.refresh() }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

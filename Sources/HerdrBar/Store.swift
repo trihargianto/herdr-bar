@@ -9,6 +9,9 @@ final class Store: ObservableObject {
     @Published private(set) var sessions: [Session] = []
     @Published private(set) var error: String?
     @Published private(set) var connected = false
+    /// The command line tools that can't be found (`hc`, `herdr-app`).
+    /// Non-empty means the app can't work at all: the popover shows setup help.
+    @Published private(set) var missingTools: [String] = []
 
     private var stream: EventStream?
     private var started = false
@@ -26,7 +29,7 @@ final class Store: ObservableObject {
     var agents: [Session] { sessions.filter(\.isAgent) }
     var blockedCount: Int { agents.filter { $0.status == "blocked" || $0.status == "error" }.count }
     var workingCount: Int { agents.filter { $0.status == "working" }.count }
-    var doneCount: Int { agents.filter { $0.status == "done" }.count }
+    var doneCount: Int { agents.filter(\.isDone).count }
 
     func start() {
         guard !started else { return }
@@ -37,6 +40,7 @@ final class Store: ObservableObject {
                 ?? Session(address: address, agent: "agent", cwd: nil, state: nil, status: "idle", turn: nil, where: nil, name: nil)
             self.focus(s)
         }
+        Notifier.shared.onReply = { [weak self] address, text in self?.replyFromNotification(text, to: address) }
         Notifier.shared.setUp()
         refresh()
         connect()
@@ -117,11 +121,23 @@ final class Store: ObservableObject {
 
     func refresh() {
         work.async {
+            // Checked on every refresh, so the setup help goes away on its own
+            // once the tools are installed (the stream's backoff keeps refreshing).
+            let missing = ["hc", "herdr-app"].filter { HC.locate($0) == nil }
             let result = Result { try HC.list() }
             DispatchQueue.main.async {
+                if self.missingTools != missing { self.missingTools = missing }
+                guard missing.isEmpty else {
+                    // The setup help shows instead of the list. Drop the stale
+                    // list (no counts in the menu bar), and treat the next good
+                    // list as a first load, so it doesn't re-post every alert.
+                    self.sessions = []
+                    self.loaded = false
+                    return
+                }
                 switch result {
                 case .success(let list):
-                    let live = self.stampTasks(list.filter { $0.state == nil || $0.state == "live" })
+                    let live = self.stampSeen(self.stampTasks(list.filter { $0.state == nil || $0.state == "live" }))
                     if self.loaded { self.notifyChanges(from: self.sessions, to: live) }
                     self.loaded = true
                     self.sessions = live
@@ -168,21 +184,79 @@ final class Store: ObservableObject {
 
     /// Sets the list directly (for the offscreen snapshot).
     /// Leaves saved task times alone and keeps any start already on a session.
-    func load(_ list: [Session]) {
+    func load(_ list: [Session], missingTools: [String] = []) {
         sessions = list.filter { $0.state == nil || $0.state == "live" }.map { s in
             var s = s
             if s.taskStart == nil, s.status == "working" || s.status == "blocked" {
                 s.taskStart = taskStarts[s.address] ?? s.statusSince
             }
+            if !s.seen { s.seen = isSeen(s) }
             return s
         }
+        self.missingTools = missingTools
         connected = true
     }
+
+    // MARK: Seen
+
+    private static let seenKey = "seenDone"
+
+    /// Done agents the person has marked seen: terminal address to the status
+    /// time it was seen at. A later finish has a new time, so it shows as done
+    /// again. Kept across launches, like task starts.
+    private var seenDone: [String: Double] =
+        UserDefaults.standard.dictionary(forKey: Store.seenKey) as? [String: Double] ?? [:]
+
+    private static func stamp(_ s: Session) -> Double { s.statusSince?.timeIntervalSince1970 ?? 0 }
+
+    private func isSeen(_ s: Session) -> Bool {
+        s.status == "done" && seenDone[s.address] == Self.stamp(s)
+    }
+
+    private func saveSeen(_ next: [String: Double]) {
+        guard next != seenDone else { return }
+        seenDone = next
+        UserDefaults.standard.set(next, forKey: Self.seenKey)
+    }
+
+    /// Marks each session seen or not, and forgets marks for agents that are
+    /// no longer in the finish they were seen in.
+    private func stampSeen(_ list: [Session]) -> [Session] {
+        saveSeen(seenDone.filter { address, at in
+            list.contains { $0.address == address && $0.status == "done" && Self.stamp($0) == at }
+        })
+        return list.map { s in
+            var s = s
+            s.seen = isSeen(s)
+            return s
+        }
+    }
+
+    /// Moves finished agents out of Done (into Idle) and clears their alerts.
+    /// Only this app's view changes: herdr-core still says "done".
+    func markSeen(_ list: [Session]) {
+        let done = list.filter { $0.status == "done" }
+        guard !done.isEmpty else { return }
+        var next = seenDone
+        for s in done {
+            next[s.address] = Self.stamp(s)
+            Notifier.shared.clear(address: s.address)
+        }
+        saveSeen(next)
+        sessions = sessions.map { s in
+            var s = s
+            s.seen = isSeen(s)
+            return s
+        }
+    }
+
+    func markAllSeen() { markSeen(sessions.filter(\.isDone)) }
 
     // MARK: Notifications
 
     static let notifyBlockedKey = "notifyBlocked"
     static let notifyDoneKey = "notifyDone"
+    static let menuShowsDoneKey = "menuShowsDone"
 
     /// Compares two lists and notifies about agents that now need the person
     /// or just finished a turn. The first load never notifies.
@@ -204,7 +278,9 @@ final class Store: ObservableObject {
                 Notifier.shared.post(title: "Error: \(name)", body: "\(s.activity) · \(place)", address: s.address)
             case "done", "idle":
                 if was == "working" && notifyDone {
-                    Notifier.shared.post(title: "Finished: \(name)", body: place, address: s.address)
+                    // Finished agents wait for their next message: let it be typed in the alert.
+                    Notifier.shared.post(title: "Finished: \(name)", body: place, address: s.address,
+                                         category: Notifier.replyCategory)
                 } else if was == "blocked" || was == "error" {
                     Notifier.shared.clear(address: s.address)
                 }
@@ -250,8 +326,41 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Brings Herdr forward and shows this terminal.
+    /// Sends a reply typed into a "Finished" notification. The agent may have
+    /// moved on since the alert: send only if it's still an agent that isn't
+    /// waiting on a prompt, and say so in a new alert when the reply can't go.
+    private func replyFromNotification(_ text: String, to address: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        guard let s = sessions.first(where: { $0.address == address }) else {
+            Notifier.shared.post(title: "Reply not sent", body: "That terminal is gone.", address: address)
+            return
+        }
+        guard s.isAgent, s.status != "blocked" else {
+            Notifier.shared.post(title: "Reply not sent: \(s.title)",
+                                 body: s.isAgent ? "It's waiting on a prompt. Answer it in Herdr." : "Replies go to agents only.",
+                                 address: address)
+            return
+        }
+        Task {
+            let result = await send(text, to: s)
+            Log.write("notification reply \(address) ok=\((try? result.get()) != nil)")
+            await MainActor.run {
+                switch result {
+                case .success:
+                    // Seen only once the reply went, so a failed one stays in Done.
+                    self.markSeen([s])
+                case .failure(let error):
+                    Notifier.shared.post(title: "Reply not sent: \(s.title)", body: "\(error)", address: address)
+                }
+            }
+        }
+    }
+
+    /// Brings Herdr forward and shows this terminal. Opening a finished agent
+    /// counts as seeing it.
     func focus(_ s: Session) {
+        markSeen([s])
         openHerdr()
         let command = s.isAgent ? "agent.focus" : "pane.focus"
         work.async {

@@ -15,7 +15,9 @@ Unofficial and not affiliated with Herdr. It talks to herdr-core only through th
 - **Click to jump:** opens Herdr on that agent.
 - **Peek:** the chevron shows the agent's last output, without its input box and status line.
 - **Reply:** send an agent a message from the popover. Shells and blocked agents can't be messaged here, so nothing runs as a command or answers a permission prompt by accident.
-- **Notifications:** when an agent needs you, hits an error, or finishes. Clicking one opens Herdr on it.
+- **Notifications:** when an agent needs you, hits an error, or finishes. Clicking one opens Herdr on it. "Finished" ones have a Reply field, so you can send the agent its next message from the alert.
+- **Mark as seen:** the check on a finished agent, or **Mark all seen**, moves it from Done to Idle. Opening it in Herdr does the same. Its next finish shows up as done again. The settings menu can add the count of finished agents to the menu bar (`✓1`).
+- **Setup help:** if `hc` or `herdr-app` can't be found, the popover says which and where it looked, and clears once they're installed.
 - **Start at login**, from the settings menu.
 - **Updates itself** from GitHub Releases: checks at launch and daily, and installs new versions automatically (or after you click Install, if you turn that off). **Check for Updates…** is in the settings menu.
 
@@ -91,6 +93,7 @@ $B --dump                          # print the sessions the app sees
 $B --peek t3                       # print what peek shows for terminal t3
 $B --snapshot out.png [--expand]   # render the popover offscreen with live data
 $B --snapshot out.png --demo       # same, with made-up agents
+$B --snapshot out.png --demo-missing   # the setup help shown when hc and herdr-app aren't found
 $B --menu-icon out.png             # render the menu bar silhouette large
 HERDR_BAR_UPDATE_URL=file:///path/latest.json $B --self-update   # run an update without the UI
 ```
