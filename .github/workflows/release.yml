@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-15
+    runs-on: macos-26
     environment: release
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +41,18 @@ jobs:
 
       - name: Show the toolchain
         run: swift --version
+
+      # An app linked against an older SDK runs in macOS's compatibility mode:
+      # old window chrome, and a MenuBarExtra window that kept a gap under the
+      # menu bar (0.4.0-0.4.4 were built with SDK 15.5). Local builds use 26.
+      - name: Require the macOS 26 SDK
+        run: |
+          SDK="$(xcrun --show-sdk-version)"
+          echo "SDK $SDK"
+          if [ "${SDK%%.*}" -lt 26 ]; then
+            echo "::error::Release must link the macOS 26 SDK or later, got $SDK"
+            exit 1
+          fi
 
       - name: Install the update signing key
         env:
