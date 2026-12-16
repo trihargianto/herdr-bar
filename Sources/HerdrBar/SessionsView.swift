@@ -704,12 +704,15 @@ struct StatusDot: View {
                     .keyframeAnimator(initialValue: Ring(), trigger: pings) { ring, value in
                         ring.scaleEffect(value.scale).opacity(value.opacity)
                     } keyframes: { _ in
+                        // MoveKeyframe, never a zero-length LinearKeyframe: that
+                        // before a CubicKeyframe makes every value of the track
+                        // NaN, and AppKit aborts on the NaN scale (0.4.0-0.4.3).
                         KeyframeTrack(\.scale) {
-                            LinearKeyframe(1, duration: 0)
+                            MoveKeyframe(1)
                             CubicKeyframe(2.8, duration: 0.9)
                         }
                         KeyframeTrack(\.opacity) {
-                            LinearKeyframe(0.9, duration: 0)
+                            MoveKeyframe(0.9)
                             CubicKeyframe(0, duration: 0.9)
                         }
                     }
