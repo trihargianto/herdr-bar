@@ -55,20 +55,24 @@ struct PinWindowTop: NSViewRepresentable {
                 self.wasVisible = visible
             })
             observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
-                guard let top = self?.top, abs(window.frame.maxY - top) > 0.5 else { return }
+                guard let self, let top = self.target(window), abs(window.frame.maxY - top) > 0.5 else { return }
                 window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
             })
         }
 
-        /// The popover hangs from the menu bar, so a top well below it is a
-        /// frame caught mid-move: use the menu bar's bottom edge instead.
+        /// Remembers where AppKit placed the popover, but only a top that sits
+        /// at the menu bar's bottom edge. A frame read mid-move (the first open
+        /// after launch) is lower, or has no screen yet, and is not trusted.
         private func capture(_ window: NSWindow) {
+            guard let menuBarBottom = window.screen?.visibleFrame.maxY else { top = nil; return }
             let current = window.frame.maxY
-            guard let menuBarBottom = window.screen?.visibleFrame.maxY else {
-                top = current
-                return
-            }
-            top = (current < menuBarBottom - 24 || current > menuBarBottom + 1) ? menuBarBottom : current
+            top = (current >= menuBarBottom - 24 && current <= menuBarBottom + 1) ? current : nil
+        }
+
+        /// The top to hold: the remembered one, else the menu bar's bottom
+        /// edge, which the popover always hangs from.
+        private func target(_ window: NSWindow) -> CGFloat? {
+            top ?? window.screen?.visibleFrame.maxY
         }
 
         deinit { observers.forEach(NotificationCenter.default.removeObserver) }
