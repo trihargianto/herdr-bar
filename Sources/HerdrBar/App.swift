@@ -13,6 +13,10 @@ struct HerdrBarApp: App {
             print(Peek.lastOutput(String(decoding: data, as: UTF8.self)).joined(separator: "\n"))
             exit(0)
         }
+        if CommandLine.arguments.contains("--demo-alerts") { DemoAlerts.run() }
+        if let i = CommandLine.arguments.firstIndex(of: "--alert-preview"), i + 1 < CommandLine.arguments.count {
+            AlertPreview.run(CommandLine.arguments[i + 1])
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--menu-icon"), i + 1 < CommandLine.arguments.count {
             // Write the menu bar silhouette at a large size, for checking it.
             if let img = MenuIcon.make(pointHeight: 128), let tiff = img.tiffRepresentation,
@@ -176,6 +180,63 @@ enum Demo {
             // Finished and marked seen: shows under Idle.
             s("t4", "claude-code", "done", "docs", "Changelog", since: 40, seen: true),
         ]
+    }
+}
+
+/// `HerdrBar --alert-preview t3`: print the Finished alert this terminal
+/// would get now. A real alert counts changes since its task started; with no
+/// task start here, the preview counts changes against HEAD instead (without
+/// new untracked files), and leaves the duration out.
+enum AlertPreview {
+    static func run(_ address: String) -> Never {
+        guard let s = (try? HC.list())?.first(where: { $0.address == address }) else {
+            FileHandle.standardError.write("no live terminal \(address)\n".data(using: .utf8)!)
+            exit(1)
+        }
+        let data: Data? = try? HC.run("hc", ["read", address], timeout: 5)
+        let screen: String? = data.map { String(decoding: $0, as: UTF8.self) }
+        let summary: String? = screen.flatMap { Peek.summary($0) }
+        let changes: Changes? = s.workDir.flatMap { ChangeTracker.sinceHead(dir: $0) }
+        let text = Store.finishedText(s, took: nil, summary: summary, changes: changes)
+        print("title:    \(text.title)")
+        print("subtitle: \(text.subtitle)")
+        print("body:     \(text.body.replacingOccurrences(of: "\n", with: "\n          "))")
+        print("folder:   \(s.workDir ?? "-")\(changes == nil ? " (no repository)" : " (changes vs HEAD)")")
+        let front = Attention.herdrIsFrontmost
+        let watching = Attention.isWatching(address, herdrFrontmost: front)
+        let idle = Int(Attention.secondsSinceInput)
+        let shown = Attention.shownTerminals().sorted().joined(separator: " ")
+        print("watching: \(watching) (Herdr frontmost \(front), idle \(idle) s, shown \(shown))")
+        exit(0)
+    }
+}
+
+/// `HerdrBar --demo-alerts`: post one Needs-you and one Finished alert about
+/// made-up agents, to see how real alerts look. Needs the .app bundle.
+enum DemoAlerts {
+    static func run() -> Never {
+        Notifier.shared.setUp()
+        // Addresses no terminal can have: clicking or replying to a demo alert
+        // never reaches a real agent (a reply gets "That terminal is gone").
+        func demo(_ s: Session, _ address: String) -> Session {
+            Session(address: address, agent: s.agent, cwd: s.cwd, state: s.state, status: s.status,
+                    statusKind: s.statusKind, statusMessage: s.statusMessage, statusSince: s.statusSince,
+                    turn: s.turn, where: s.where, name: s.name)
+        }
+        let agents = Demo.sessions
+        if let blocked = agents.first(where: { $0.status == "blocked" }) {
+            var s = demo(blocked, "demo:needs-you")
+            s.statusMessage = "Bash: pnpm db:migrate --force"
+            Store.postNeedsYou(s)
+        }
+        if let done = agents.first(where: { $0.status == "done" }) {
+            Store.postFinished(demo(done, "demo:finished"), took: 14 * 60, summary: "Checkout now keeps the cart when the session expires. "
+                               + "Tests pass. Want me to open a PR?",
+                               changes: Changes(files: 6, added: 120, removed: 34))
+        }
+        // Give Notification Center a moment to take them before exiting.
+        Thread.sleep(forTimeInterval: 2)
+        exit(0)
     }
 }
 

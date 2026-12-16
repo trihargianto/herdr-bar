@@ -21,6 +21,9 @@ final class Store: ObservableObject {
     private var watchdog: Timer?
     private var backoff: TimeInterval = 1
     private let work = DispatchQueue(label: "herdrbar.refresh")
+    /// Gathers what an alert says (the agent's screen, its changes) off the
+    /// main thread. Serial, so alerts post in the order things happened.
+    private let alerts = DispatchQueue(label: "herdrbar.alerts")
 
     /// Event types that never change what the menu shows. `title` alone fires
     /// several times a second while an agent's spinner turns.
@@ -138,6 +141,7 @@ final class Store: ObservableObject {
                 switch result {
                 case .success(let list):
                     let live = self.stampSeen(self.stampTasks(list.filter { $0.state == nil || $0.state == "live" }))
+                    ChangeTracker.shared.keep(Set(live.map(\.address)))
                     if self.loaded { self.notifyChanges(from: self.sessions, to: live) }
                     self.loaded = true
                     self.sessions = live
@@ -168,6 +172,11 @@ final class Store: ObservableObject {
         let stamped = list.map { s -> Session in
             var s = s
             if s.status == "working" || s.status == "blocked" {
+                if taskStarts[s.address] == nil, loaded {
+                    // Seen starting (not first seen mid-task at launch): record
+                    // the repository as it is, to tell what the task changes.
+                    ChangeTracker.shared.begin(address: s.address, dir: s.localWorkDir)
+                }
                 // First seen mid-task: the status change is the best known start.
                 let start = taskStarts[s.address] ?? s.statusSince ?? Date()
                 next[s.address] = start
@@ -257,30 +266,48 @@ final class Store: ObservableObject {
     static let notifyBlockedKey = "notifyBlocked"
     static let notifyDoneKey = "notifyDone"
     static let menuShowsDoneKey = "menuShowsDone"
+    /// Finished alerts only for tasks at least this long, in seconds (0: all).
+    static let finishedMinSecondsKey = "finishedMinSeconds"
+    static let finishedMinSecondsDefault = 30
+    /// No alert about an agent the person is looking at in Herdr.
+    static let quietWhileWatchingKey = "quietWhileWatching"
 
-    /// Compares two lists and notifies about agents that now need the person
-    /// or just finished a turn. The first load never notifies.
+    /// What changed for one agent, as an alert to post.
+    private enum Alert {
+        case needsYou(Session)
+        /// The finished session, and how long its task ran (nil: unknown).
+        case finished(Session, took: TimeInterval?, started: Date?)
+    }
+
+    /// Compares two lists and alerts about agents that now need the person or
+    /// just finished a task. The first load never notifies.
     private func notifyChanges(from old: [Session], to new: [Session]) {
         let defaults = UserDefaults.standard
         let notifyBlocked = defaults.object(forKey: Self.notifyBlockedKey) as? Bool ?? true
         let notifyDone = defaults.object(forKey: Self.notifyDoneKey) as? Bool ?? true
+        let minSeconds = defaults.object(forKey: Self.finishedMinSecondsKey) as? Int ?? Self.finishedMinSecondsDefault
         let before = Dictionary(old.map { ($0.address, $0) }, uniquingKeysWith: { a, _ in a })
 
         for s in new where s.isAgent {
-            let was = before[s.address]?.status
+            let previous = before[s.address]
+            let was = previous?.status
             guard was != s.status else { continue }
-            let name = s.title
-            let place = "\(s.space) · \(s.agent ?? "agent")"
             switch s.status {
-            case "blocked" where notifyBlocked:
-                Notifier.shared.post(title: "Needs you: \(name)", body: "\(s.activity) · \(place)", address: s.address)
-            case "error" where notifyBlocked:
-                Notifier.shared.post(title: "Error: \(name)", body: "\(s.activity) · \(place)", address: s.address)
+            case "blocked", "error":
+                if notifyBlocked { announce(.needsYou(s)) }
             case "done", "idle":
                 if was == "working" && notifyDone {
-                    // Finished agents wait for their next message: let it be typed in the alert.
-                    Notifier.shared.post(title: "Finished: \(name)", body: place, address: s.address,
-                                         category: Notifier.replyCategory)
+                    // The task's start is on the old session: the Store drops
+                    // it once the agent stops.
+                    let started = previous?.taskStart
+                    let took = started.map { Date().timeIntervalSince($0) }
+                    if let took, took < TimeInterval(minSeconds) {
+                        Log.write("skip finished \(s.address): task took \(Int(took)) s, under \(minSeconds) s")
+                        Notifier.shared.clear(address: s.address)
+                        ChangeTracker.shared.discard(address: s.address)
+                    } else {
+                        announce(.finished(s, took: took, started: started))
+                    }
                 } else if was == "blocked" || was == "error" {
                     Notifier.shared.clear(address: s.address)
                 }
@@ -291,6 +318,121 @@ final class Store: ObservableObject {
                 break
             }
         }
+    }
+
+    /// Posts an alert once its details are in, unless the person is already
+    /// looking at the agent in Herdr. Gathering is bounded: what isn't in
+    /// after a second and a half is left out, and the alert goes without it.
+    private func announce(_ alert: Alert) {
+        let s: Session
+        switch alert {
+        case .needsYou(let x), .finished(let x, _, _): s = x
+        }
+        let quietWhileWatching = UserDefaults.standard.object(forKey: Self.quietWhileWatchingKey) as? Bool ?? true
+        let herdrFrontmost = Attention.herdrIsFrontmost
+
+        alerts.async {
+            if quietWhileWatching, Attention.isWatching(s.address, herdrFrontmost: herdrFrontmost) {
+                Log.write("skip alert \(s.address) \(s.status ?? "-"): on screen in Herdr")
+                if case .finished = alert { ChangeTracker.shared.discard(address: s.address) }
+                return
+            }
+
+            let details = Details()
+            if case .finished(_, _, let started) = alert {
+                let group = DispatchGroup()
+                group.enter()
+                DispatchQueue.global().async {
+                    let screen = (try? HC.run("hc", ["read", s.address], timeout: 1.5))
+                        .map { String(decoding: $0, as: UTF8.self) }
+                    details.set(summary: screen.flatMap { Peek.summary($0) })
+                    group.leave()
+                }
+                group.enter()
+                ChangeTracker.shared.finish(address: s.address, dir: s.localWorkDir, started: started, timeout: 1.5) { c in
+                    details.set(changes: c)
+                    group.leave()
+                }
+                if group.wait(timeout: .now() + 1.5) == .timedOut {
+                    Log.write("alert \(s.address): details late, posting without them")
+                }
+            }
+            let (text, delta) = details.close()
+
+            DispatchQueue.main.async {
+                // The agent may have moved on while the details came in:
+                // a late alert would undo the clear that came after it.
+                guard let now = self.sessions.first(where: { $0.address == s.address }),
+                      now.status == s.status, now.statusSince == s.statusSince else {
+                    Log.write("skip alert \(s.address): status moved on")
+                    return
+                }
+                // Opened or marked seen meanwhile: that cleared its alert already.
+                if case .finished = alert, now.seen {
+                    Log.write("skip alert \(s.address): seen meanwhile")
+                    return
+                }
+                switch alert {
+                case .needsYou:
+                    Self.postNeedsYou(now)
+                case .finished(_, let took, _):
+                    Self.postFinished(now, took: took, summary: text, changes: delta)
+                }
+            }
+        }
+    }
+
+    /// An alert's details, filled in from two threads. Once closed, late
+    /// results are dropped, so the alert that went without them stays as sent.
+    private final class Details {
+        private let lock = NSLock()
+        private var closed = false
+        private var summary: String?
+        private var changes: Changes?
+
+        func set(summary: String?) { lock.withLock { if !closed { self.summary = summary } } }
+        func set(changes: Changes?) { lock.withLock { if !closed { self.changes = changes } } }
+        func close() -> (String?, Changes?) {
+            lock.withLock {
+                closed = true
+                return (summary, changes)
+            }
+        }
+    }
+
+    static func postNeedsYou(_ s: Session) {
+        let title = s.status == "error" ? "Error: \(s.title)" : "Needs you: \(s.title)"
+        var body: String
+        if s.status == "error" {
+            // The title already says "Error".
+            body = s.statusMessage ?? "It stopped with an error"
+        } else {
+            body = s.activity
+            // The agent's own words, when they say more than the kind does.
+            if let message = s.statusMessage, message != body { body += ": \(message)" }
+        }
+        Notifier.shared.post(title: title, subtitle: "\(s.space) · \(s.agent ?? "agent")", body: body,
+                             address: s.address, thread: s.space, urgency: .needsYou)
+    }
+
+    /// "Finished: Rate limiter" / "api · 12m · 6 files +120 −34" / the end
+    /// of the agent's last message. Finished agents wait for their next
+    /// message, so the alert takes a reply.
+    static func postFinished(_ s: Session, took: TimeInterval?, summary: String?, changes: Changes?) {
+        let text = finishedText(s, took: took, summary: summary, changes: changes)
+        Notifier.shared.post(title: text.title, subtitle: text.subtitle, body: text.body, address: s.address,
+                             thread: s.space, urgency: .finished, category: Notifier.replyCategory)
+    }
+
+    /// A Finished alert's words; also printed by `--alert-preview`.
+    static func finishedText(_ s: Session, took: TimeInterval?, summary: String?,
+                             changes: Changes?) -> (title: String, subtitle: String, body: String) {
+        var subtitle = [s.space]
+        // "32s" says more than the popover's "<1m" for a short task.
+        if let took { subtitle.append(took < 60 ? "\(Int(took))s" : StatusAge.duration(took)) }
+        if let changes { subtitle.append(changes.text) }
+        if took == nil && changes == nil, let agent = s.agent { subtitle.append(agent) }
+        return ("Finished: \(s.title)", subtitle.joined(separator: " · "), summary ?? "Ready for its next message")
     }
 
     // MARK: Peek and reply
