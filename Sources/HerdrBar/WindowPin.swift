@@ -6,6 +6,9 @@ import SwiftUI
 /// this, opening a row grows the popover up past the top of the screen and
 /// closing it leaves a gap under the menu bar.
 struct PinWindowTop: NSViewRepresentable {
+    /// Called when the popover opens or closes.
+    var onVisible: (Bool) -> Void = { _ in }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async { context.coordinator.attach(to: view.window) }
@@ -13,6 +16,7 @@ struct PinWindowTop: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.onVisible = onVisible
         if context.coordinator.window == nil {
             DispatchQueue.main.async { context.coordinator.attach(to: view.window) }
         }
@@ -26,11 +30,13 @@ struct PinWindowTop: NSViewRepresentable {
         private var top: CGFloat?
         private var wasVisible = false
         private var observers: [NSObjectProtocol] = []
+        var onVisible: (Bool) -> Void = { _ in }
 
         func attach(to window: NSWindow?) {
             guard let window, self.window == nil else { return }
             self.window = window
-            wasVisible = window.isVisible
+            wasVisible = window.occlusionState.contains(.visible)
+            onVisible(wasVisible)
             capture(window)
             let center = NotificationCenter.default
             // The top is captured only when the popover is shown, where AppKit
@@ -41,6 +47,10 @@ struct PinWindowTop: NSViewRepresentable {
             observers.append(center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
                 guard let self else { return }
                 let visible = window.occlusionState.contains(.visible)
+                if visible != self.wasVisible {
+                    Log.write("popover \(visible ? "open" : "closed")")
+                    self.onVisible(visible)
+                }
                 if visible && !self.wasVisible { self.capture(window) }
                 self.wasVisible = visible
             })

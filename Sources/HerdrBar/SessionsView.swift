@@ -61,13 +61,20 @@ extension Session {
 // MARK: - Popover
 
 private struct SnapshotModeKey: EnvironmentKey { static let defaultValue = false }
+private struct PopoverOpenKey: EnvironmentKey { static let defaultValue = true }
 
 extension EnvironmentValues {
     /// True when rendering offscreen (`--snapshot`), where native controls
-    /// such as ProgressView and Menu can't be drawn.
+    /// such as Menu can't be drawn.
     var snapshotMode: Bool {
         get { self[SnapshotModeKey.self] }
         set { self[SnapshotModeKey.self] = newValue }
+    }
+
+    /// False while the menu bar popover is closed (its views stay alive).
+    var popoverOpen: Bool {
+        get { self[PopoverOpenKey.self] }
+        set { self[PopoverOpenKey.self] = newValue }
     }
 }
 
@@ -88,11 +95,12 @@ struct SessionsView: View {
     /// One row open at a time keeps the popover a sensible height.
     @State private var expanded: String?
     @State private var refreshTurns = 0
-    /// Lets a row glide from one section to another when its status changes.
-    @Namespace private var rowSpace
     /// Agents that just finished or just started needing you, for a moment:
     /// their mark plays a cue as the row lands in its new section.
     @State private var cues: Set<String> = []
+    /// Whether the popover is on screen. The menu bar window keeps its views
+    /// alive while closed, so the spinners pause on this.
+    @State private var open = true
 
     /// Offscreen snapshots can't draw a ScrollView.
     private let scrolls: Bool
@@ -159,7 +167,8 @@ struct SessionsView: View {
             footer
         }
         .frame(width: 400)
-        .background { if !snapshot { PinWindowTop() } }
+        .background { if !snapshot { PinWindowTop { open = $0 } } }
+        .environment(\.popoverOpen, open)
         .onChange(of: Set(store.agents.filter(\.isDone).map(\.address))) { old, new in cue(new.subtracting(old)) }
         .onChange(of: Set(store.agents.filter(\.needsYou).map(\.address))) { old, new in cue(new.subtracting(old)) }
         .onAppear { startAtLogin = LoginItem.isEnabled }
@@ -201,8 +210,10 @@ struct SessionsView: View {
                 VStack(alignment: .leading, spacing: section.title == "Needs you" ? 4 : 2) {
                     sectionTitle(section)
                     ForEach(section.rows) { s in
+                        // No matchedGeometryEffect glide between sections: it
+                        // scales the leaving row, and a zero size gave a
+                        // non-finite transform that AppKit aborts on (0.4.0).
                         row(s)
-                            .matchedGeometryEffect(id: s.address, in: rowSpace)
                             .transition(.opacity)
                     }
                 }
@@ -218,6 +229,7 @@ struct SessionsView: View {
 
     private func cue(_ addresses: Set<String>) {
         guard !addresses.isEmpty, !reduceMotion else { return }
+        Log.write("cue \(addresses.sorted().joined(separator: " "))")
         cues.formUnion(addresses)
         Task {
             try? await Task.sleep(for: .seconds(1.5))
@@ -669,6 +681,7 @@ struct StatusDot: View {
     /// Play the finish ring or the hand bounce: the row just got here.
     var cue = false
     @Environment(\.snapshotMode) private var snapshot
+    @Environment(\.popoverOpen) private var popoverOpen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Bumped when an agent finishes while the popover is open: one ring
     /// spreads from the dot.
@@ -717,18 +730,7 @@ struct StatusDot: View {
                     .foregroundStyle(session.statusColor)
                     .symbolEffect(.bounce, options: .speed(1.2), value: nudge)
             } else if session.status == "working" {
-                if snapshot {
-                    // Offscreen rendering can't draw ProgressView: a still arc.
-                    Circle()
-                        .trim(from: 0, to: 0.7)
-                        .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                        .frame(width: 9, height: 9)
-                        .rotationEffect(.degrees(-90))
-                } else {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.8)
-                }
+                Spinner(still: snapshot, paused: !popoverOpen)
             } else {
                 Image(systemName: "circle.fill")
                     .font(.system(size: 7))
@@ -738,6 +740,26 @@ struct StatusDot: View {
         .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
         .id(session.needsYou ? "needs" : session.status ?? "shell")
         .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.3), value: session.status)
+    }
+}
+
+/// A turning arc, drawn by SwiftUI. Not ProgressView: that is an AppKit view,
+/// and AppKit aborts the app when a transition hands it a non-finite scale.
+/// `still` draws one frame, for offscreen snapshots.
+struct Spinner: View {
+    var still = false
+    /// Stops the frames (and their CPU) while nobody can see it.
+    var paused = false
+
+    var body: some View {
+        TimelineView(.animation(paused: still || paused)) { context in
+            let turn = still ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9
+            Circle()
+                .trim(from: 0, to: 0.7)
+                .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                .frame(width: 9, height: 9)
+                .rotationEffect(.degrees(-90 + turn * 360))
+        }
     }
 }
 

@@ -32,7 +32,7 @@ $B --menu-label out.png "1! ✓2"            # whole menu bar label at 8x; the l
 HERDR_BAR_UPDATE_URL=file:///path/latest.json $B --self-update   # run the updater headless
 ```
 
-Use `--demo` for any screenshot that will be shared, since it shows made-up agents instead of real work. Runtime logs (notifications, reconnects) go to `~/Library/Logs/HerdrBar.log`.
+Use `--demo` for any screenshot that will be shared, since it shows made-up agents instead of real work. Runtime logs (notifications, reconnects, popover open/closed, status cues) go to `~/Library/Logs/HerdrBar.log`.
 
 ## Architecture
 
