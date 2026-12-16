@@ -53,7 +53,7 @@ extension Session {
         var parts = [address]
         if let agent { parts.append(agent) }
         if let t = turn, t > 0 { parts.append("turn \(t)") }
-        if let cwd { parts.append((cwd as NSString).abbreviatingWithTildeInPath) }
+        if let dir = workDir { parts.append((dir as NSString).abbreviatingWithTildeInPath) }
         return "Show in Herdr\n" + parts.joined(separator: " · ")
     }
 }
@@ -77,6 +77,8 @@ struct SessionsView: View {
     @AppStorage("showShells") private var showShells = false
     @AppStorage(Store.notifyBlockedKey) private var notifyBlocked = true
     @AppStorage(Store.notifyDoneKey) private var notifyDone = true
+    @AppStorage(Store.finishedMinSecondsKey) private var finishedMinSeconds = Store.finishedMinSecondsDefault
+    @AppStorage(Store.quietWhileWatchingKey) private var quietWhileWatching = true
     @AppStorage(Store.menuShowsDoneKey) private var menuShowsDone = false
     @AppStorage(Updater.autoInstallKey) private var autoInstallUpdates = true
     @ObservedObject private var updater = Updater.shared
@@ -314,6 +316,16 @@ struct SessionsView: View {
                 Divider()
                 Toggle("Notify when an agent needs you", isOn: $notifyBlocked)
                 Toggle("Notify when an agent finishes", isOn: $notifyDone)
+                Picker("Finished alerts", selection: $finishedMinSeconds) {
+                    Text("For every task").tag(0)
+                    Text("For tasks over 30 seconds").tag(30)
+                    Text("For tasks over 1 minute").tag(60)
+                    Text("For tasks over 2 minutes").tag(120)
+                    Text("For tasks over 5 minutes").tag(300)
+                }
+                .disabled(!notifyDone)
+                Toggle("Stay quiet about agents on screen in Herdr", isOn: $quietWhileWatching)
+                    .disabled(!notifyBlocked && !notifyDone)
                 Toggle("Show finished count in menu bar", isOn: $menuShowsDone)
                 Divider()
                 if updater.isEnabled {

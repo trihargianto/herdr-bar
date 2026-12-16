@@ -24,6 +24,8 @@ The binary has CLI modes, handled in `HerdrBarApp.init` in `App.swift`. Use them
 B=build/HerdrBar.app/Contents/MacOS/HerdrBar
 $B --dump                                  # sessions as the app parses them
 $B --peek t3                               # what Peek shows for terminal t3
+$B --alert-preview t3                      # the Finished alert t3 would get now (changes vs HEAD, no duration), and whether it counts as watched
+$B --demo-alerts                           # post a Needs-you and a Finished alert about made-up agents (needs the .app bundle)
 $B --snapshot out.png [--expand] [--demo] [--demo-blocked] [--demo-missing]   # render the popover offscreen (dark mode, 2x); --demo-missing shows the setup screen
 $B --menu-icon out.png                     # menu bar silhouette, large
 $B --menu-label out.png "1! ✓2"            # whole menu bar label at 8x; the label is one template image (MenuIcon.label), never Image + Text
@@ -49,7 +51,15 @@ Use `--demo` for any screenshot that will be shared, since it shows made-up agen
 
 **Missing tools:** each refresh checks `HC.locate` for `hc` and `herdr-app` and publishes `Store.missingTools`. When it's non-empty, the list is cleared and `SetupView` replaces the popover's content. The stream's reconnect backoff keeps refreshing, so the screen clears itself once the tools appear.
 
-**Notifications:** `Store.notifyChanges` diffs the old and new session lists and posts or clears alerts through `Notifier`. It skips the first load, so a launch doesn't trigger a burst of alerts. Clicking a notification calls `Store.focus`, which runs `herdr-app do agent.focus` (or `pane.focus` for shells). Only "Finished" notifications carry the Reply text field (`Notifier.replyCategory`); blocked and error alerts never do. `Store.replyFromNotification` looks the agent up again and refuses if it's gone, isn't an agent, or is now blocked; a failed send posts a "Reply not sent" notification.
+**Notifications:** `Store.notifyChanges` diffs the old and new session lists and posts or clears alerts through `Notifier`. It skips the first load, so a launch doesn't trigger a burst of alerts.
+
+- `Store.announce` does the slow part on the serial `alerts` queue. For Finished it reads the screen (`Peek.summary`) and the task's changes (`ChangeTracker`) in parallel, waits at most 1.5 s, then posts without whatever is late. Before posting it checks on main that the agent still has the same status and `statusSince`, so a late alert never lands after the clear that followed it.
+- Finished alerts skip tasks shorter than `finishedMinSeconds` (default 30, a gear-menu setting). The duration comes from the *old* session's `taskStart`, because `stampTasks` drops it once the agent stops. Unknown durations alert. Blocked and error alerts are never skipped for length.
+- `Attention.isWatching` skips an alert only when all of these hold: Herdr is frontmost, the screen is unlocked, there was input in the last 120 s, and the terminal is in the shown tab of the shown space (`herdr-app ls`). Anything unknown counts as not watching. Setting: `quietWhileWatching`.
+- Blocked and error alerts are `.timeSensitive`. That only works with the `com.apple.developer.usernotifications.time-sensitive` entitlement, which needs a provisioning profile: an ad hoc signed build with it is killed at launch (exit 137). So builds go without it, and the level falls back to active. Every alert's `threadIdentifier` is its space.
+- `Peek.summary` takes the agent's last paragraph above Claude Code's turn line (`✻ Crunched for 14s`), its `※ recap:` block and its right-aligned hints. If Claude Code changes how its screen ends, this function breaks too. Clicking a notification calls `Store.focus`, which runs `herdr-app do agent.focus` (or `pane.focus` for shells). Only "Finished" notifications carry the Reply text field (`Notifier.replyCategory`); blocked and error alerts never do. `Store.replyFromNotification` looks the agent up again and refuses if it's gone, isn't an agent, or is now blocked; a failed send posts a "Reply not sent" notification.
+
+**Task changes (`Changes.swift`):** when `stampTasks` sees a task start (not at first load), `ChangeTracker.begin` records the agent's repository as a git tree: it copies the index, then runs `add -u` and `write-tree` with `GIT_INDEX_FILE` set to the copy. At the end it builds another tree and runs `diff --shortstat` between the two, adding untracked files modified after the task start. Every git call runs with `--no-optional-locks`, so the real index is never written or locked, and an agent's own git commands never fail because of this app. Baselines persist in `UserDefaults` (`taskBaselines`). The repository is `Session.workDir`, which is `foreground.cwd` from `terminal.list`: the terminal's own `cwd` is where its shell started, often a different repository from the agent's.
 
 **Finding tools:** apps launched from Finder don't get the shell's PATH. `HC.locate` searches `HC_INSTALL_DIR`, `~/.local/bin`, Homebrew and system directories, and `HC.childEnvironment` puts those directories on PATH for child processes. Run every external tool through `HC.run` or `HC.locate`.
 

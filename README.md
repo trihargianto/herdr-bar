@@ -16,6 +16,8 @@ Unofficial and not affiliated with Herdr. It talks to herdr-core only through th
 - **Peek:** the chevron shows the agent's last output, without its input box and status line.
 - **Reply:** send an agent a message from the popover. Shells and blocked agents can't be messaged here, so nothing runs as a command or answers a permission prompt by accident.
 - **Notifications:** when an agent needs you, hits an error, or finishes. Clicking one opens Herdr on it. "Finished" ones have a Reply field, so you can send the agent its next message from the alert.
+  - **They say what happened.** A "Finished" alert shows the end of the agent's last message, how long the task took, and what it changed in its git repository (`6 files +120 −34`). A blocked one shows what the agent is waiting on.
+  - **Less noise.** By default, "Finished" alerts skip tasks under 30 seconds (the settings menu changes this). No alert comes about an agent that's on screen in Herdr while you're at the Mac. Alerts stack by space in Notification Center.
 - **Mark as seen:** the check on a finished agent, or **Mark all seen**, moves it from Done to Idle. Opening it in Herdr does the same. Its next finish shows up as done again. The settings menu can add the count of finished agents to the menu bar (`✓1`).
 - **Setup help:** if `hc` or `herdr-app` can't be found, the popover says which and where it looked, and clears once they're installed.
 - **Start at login**, from the settings menu.
@@ -64,6 +66,7 @@ The first time it posts a notification, macOS asks whether to allow them. To sta
 - If the stream ends or stops sending heartbeats, the app reconnects with backoff.
 - Task time runs from an agent's move out of idle or done until it's idle or done again. The app keeps these start times across its own restarts.
 - Clicking a row runs `herdr-app do agent.focus --terminal <t>` (`pane.focus` for shells).
+- To count a task's changes, the app records the agent's repository as a git tree when the task starts and again when it ends, and compares the two. Changes that were there before the task don't count, and commits made during it do. The trees are built in a copy of the index, so your own index is never written or locked. Agents that share one working tree count each other's changes.
 - `hc` and `herdr-app` are found in `~/.local/bin` (or `HC_INSTALL_DIR`), since apps opened from Finder don't get your shell's PATH.
 
 ## Updates
@@ -101,6 +104,8 @@ Release zips are built for Apple Silicon and Intel, signed ad hoc, and use Herdr
 B=build/HerdrBar.app/Contents/MacOS/HerdrBar
 $B --dump                          # print the sessions the app sees
 $B --peek t3                       # print what peek shows for terminal t3
+$B --alert-preview t3              # print the Finished alert t3 would get (changes against HEAD)
+$B --demo-alerts                   # post a Needs-you and a Finished alert about made-up agents
 $B --snapshot out.png [--expand]   # render the popover offscreen with live data
 $B --snapshot out.png --demo       # same, with made-up agents
 $B --snapshot out.png --demo-missing   # the setup help shown when hc and herdr-app aren't found

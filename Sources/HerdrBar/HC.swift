@@ -5,7 +5,11 @@ struct Session: Identifiable, Hashable {
     let address: String
     /// The agent's own name for itself (`claude-code`), or the foreground program for shells.
     let agent: String?
+    /// The terminal's own folder: where its shell started.
     let cwd: String?
+    /// Where the program running in it works now. An agent started from a
+    /// shell may run in another folder than the terminal's.
+    var foregroundCwd: String? = nil
     let state: String?
     /// idle, working, done, blocked or error; nil for plain programs.
     let status: String?
@@ -26,6 +30,13 @@ struct Session: Identifiable, Hashable {
     let name: String?
 
     var id: String { address }
+
+    /// The folder the agent works in: its program's, else the terminal's.
+    var workDir: String? { foregroundCwd ?? cwd }
+
+    /// `workDir` when the terminal runs on this Mac. Another machine's
+    /// terminal (`machine/t7`) has paths on that machine.
+    var localWorkDir: String? { address.contains("/") ? nil : workDir }
 
     /// Space part of `where` ("space / tab · title"), else the folder name.
     var space: String {
@@ -61,7 +72,10 @@ private struct RawTerminal: Decodable {
         let kind: String?
         let msg: String?
     }
-    struct Foreground: Decodable { let argv: [String]? }
+    struct Foreground: Decodable {
+        let argv: [String]?
+        let cwd: String?
+    }
 
     let address: String
     let name: String?
@@ -81,6 +95,8 @@ private struct RawTerminal: Decodable {
             address: address,
             agent: status?.app ?? program,
             cwd: cwd,
+            // A short-lived foreground program can report no folder ("").
+            foregroundCwd: foreground?.cwd.flatMap { $0.isEmpty ? nil : $0 },
             state: state,
             status: status?.state,
             statusKind: status?.kind,
@@ -128,19 +144,24 @@ enum HC {
 
     struct Failure: Error, CustomStringConvertible { let description: String }
 
-    /// Runs a tool to completion and returns its stdout.
-    static func run(_ tool: String, _ args: [String], input: Data? = nil) throws -> Data {
+    /// Runs a tool to completion and returns its stdout. With a timeout, the
+    /// tool is stopped once it runs longer, and the call throws.
+    static func run(_ tool: String, _ args: [String], input: Data? = nil,
+                    timeout: TimeInterval? = nil, environment: [String: String] = [:]) throws -> Data {
         guard let exe = locate(tool) else { throw Failure(description: "\(tool) not found") }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
-        p.environment = childEnvironment
+        p.environment = childEnvironment.merging(environment) { _, new in new }
         let out = Pipe(), err = Pipe()
         p.standardOutput = out
         p.standardError = err
         let inPipe = Pipe()
         if input != nil { p.standardInput = inPipe }
         try p.run()
+        let stopper = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        if let timeout { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: stopper) }
+        defer { stopper.cancel() }
         if let input {
             inPipe.fileHandleForWriting.write(input)
             try? inPipe.fileHandleForWriting.close()
@@ -148,6 +169,9 @@ enum HC {
         let data = out.fileHandleForReading.readDataToEndOfFile()
         let errData = err.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
+        if p.terminationReason == .uncaughtSignal, let timeout {
+            throw Failure(description: "\(tool) stopped after \(Int(timeout)) s")
+        }
         if p.terminationStatus != 0 {
             let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             throw Failure(description: msg.isEmpty ? "\(tool) exited \(p.terminationStatus)" : msg)
