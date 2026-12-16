@@ -51,13 +51,30 @@ struct PinWindowTop: NSViewRepresentable {
                     Log.write("popover \(visible ? "open" : "closed")")
                     self.onVisible(visible)
                 }
-                if visible && !self.wasVisible { self.capture(window) }
+                if visible && !self.wasVisible {
+                    self.capture(window)
+                    // AppKit and SwiftUI may still place or size the window
+                    // after it shows: check again once they are done.
+                    DispatchQueue.main.async { self.pin(window, "open") }
+                }
                 self.wasVisible = visible
             })
-            observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
-                guard let self, let top = self.target(window), abs(window.frame.maxY - top) > 0.5 else { return }
-                window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
-            })
+            // A resize moves the top edge (AppKit keeps the bottom one), and an
+            // animated resize can end on a plain move, which posts no resize.
+            // Either way the top goes back under the menu bar.
+            for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification] {
+                observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    self?.pin(window, name == NSWindow.didMoveNotification ? "move" : "resize")
+                })
+            }
+        }
+
+        private func pin(_ window: NSWindow, _ why: String) {
+            guard let top = target(window), abs(window.frame.maxY - top) > 0.5 else { return }
+            if abs(window.frame.maxY - top) > 2 {
+                Log.write("pin \(why): top \(Int(window.frame.maxY)) -> \(Int(top)), height \(Int(window.frame.height)), menu bar \(Int(window.screen?.visibleFrame.maxY ?? -1))")
+            }
+            window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
         }
 
         /// Remembers where AppKit placed the popover, but only a top that sits
@@ -67,6 +84,7 @@ struct PinWindowTop: NSViewRepresentable {
             guard let menuBarBottom = window.screen?.visibleFrame.maxY else { top = nil; return }
             let current = window.frame.maxY
             top = (current >= menuBarBottom - 24 && current <= menuBarBottom + 1) ? current : nil
+            Log.write("popover frame top \(Int(current)), height \(Int(window.frame.height)), menu bar \(Int(menuBarBottom)), pin \(top.map { String(Int($0)) } ?? "menu bar")")
         }
 
         /// The top to hold: the remembered one, else the menu bar's bottom
