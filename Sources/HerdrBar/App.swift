@@ -10,7 +10,9 @@ struct HerdrBarApp: App {
         if let i = CommandLine.arguments.firstIndex(of: "--peek"), i + 1 < CommandLine.arguments.count {
             // Print what peek shows for one terminal.
             let data = (try? HC.run("hc", ["read", CommandLine.arguments[i + 1]])) ?? Data()
-            print(Peek.lastOutput(String(decoding: data, as: UTF8.self)).joined(separator: "\n"))
+            let screen = String(decoding: data, as: UTF8.self)
+            print(Peek.lastOutput(screen).joined(separator: "\n"))
+            print("now: \(Peek.now(screen) ?? "-")")
             exit(0)
         }
         if CommandLine.arguments.contains("--demo-alerts") { DemoAlerts.run() }
@@ -101,7 +103,7 @@ enum Snapshot {
     static func run(to path: String, expand: Bool) -> Never {
         let store = Store()
         // --demo: made-up agents, for screenshots that show nobody's real work.
-        var list = CommandLine.arguments.contains("--demo") ? Demo.sessions : ((try? HC.list()) ?? [])
+        var list = CommandLine.arguments.contains("--demo-empty") ? [] : CommandLine.arguments.contains("--demo") ? Demo.sessions : ((try? HC.list()) ?? [])
         // --demo-blocked: show how a blocked agent looks, using the first idle one.
         if CommandLine.arguments.contains("--demo-blocked"),
            let i = list.firstIndex(where: { $0.status == "idle" }) {
@@ -118,9 +120,22 @@ enum Snapshot {
         } else {
             store.load(list)
         }
-        let view = SessionsView(store: store, initiallyExpanded: expand ? store.agents.first?.address : nil, scrolls: false)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .environment(\.colorScheme, .dark)
+        // --light: the light appearance. --filter working|attention|done|idle: as if
+        // that state was picked in the overview. --idle: idle section open.
+        let args = CommandLine.arguments
+        let light = args.contains("--light")
+        let filter = args.firstIndex(of: "--filter").flatMap { i in
+            i + 1 < args.count ? Phase(rawValue: args[i + 1]) : nil
+        }
+        if args.contains("--idle") { UserDefaults.standard.set(true, forKey: "idleExpanded") }
+        // --theme automatic|obsidian|aurora|porcelain; --themes shows the chooser page.
+        let themeArg = args.firstIndex(of: "--theme").flatMap { i in i + 1 < args.count ? AppTheme(rawValue: args[i + 1]) : nil }
+        UserDefaults.standard.set((themeArg ?? .automatic).rawValue, forKey: AppTheme.key)
+        let scheme: ColorScheme = (themeArg ?? .automatic).scheme ?? (light ? .light : .dark)
+        let view = SessionsView(store: store, initiallyOpen: expand ? store.agents.first?.address : nil,
+                                scrolls: false, filter: filter, themesOpen: args.contains("--themes"))
+            .background(Color(nsColor: scheme == .light ? NSColor(white: 0.97, alpha: 1) : NSColor(white: 0.13, alpha: 1)))
+            .environment(\.colorScheme, scheme)
             .environment(\.snapshotMode, true)
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2
@@ -171,8 +186,24 @@ enum Demo {
                     statusKind: kind, statusMessage: message, statusSince: ago(since),
                     taskStart: task.map(ago), seen: seen, turn: 3, where: "\(space) / 1 · \(tab)", name: nil)
         }
+        // --demo-many: a crowded popover, to check long lists and long names.
+        if CommandLine.arguments.contains("--demo-many") {
+            let names = ["Fix flaky auth tests", "Migrate the billing service to the new payment provider API and update every webhook",
+                         "Checkout redesign", "Navbar polish", "Vue 3 upgrade", "Payment tests", "Design tokens", "Brag document",
+                         "Changelog", "Rate limiter", "Search indexing", "Onboarding emails"]
+            var list: [Session] = names.enumerated().map { i, name in
+                s("t\(i + 20)", i % 3 == 0 ? "codex" : "claude-code", i < 10 ? "working" : "idle", ["api", "web", "docs"][i % 3],
+                  name, message: i < 10 ? "Running pnpm test \(name.prefix(12))" : nil, since: Double(i * 3), task: Double(i * 4 + 2))
+            }
+            list.append(s("t90", "claude-code", "blocked", "api", "Rotate the production signing keys", kind: "permission",
+                          message: "Bash: pnpm db:migrate --force --env production --verbose --no-backup", since: 7, task: 20))
+            list.append(s("t91", "codex", "error", "web", "Checkout redesign", message: "Build failed: 3 type errors in cart.ts", since: 3, task: 9))
+            list.append(s("t92", "claude-code", "done", "docs", "Migration guide", since: 2))
+            list.append(s("t93", "codex", "done", "web", "Navbar polish", since: 11))
+            return list
+        }
         return [
-            s("t3", "claude-code", "blocked", "api", "Rate limiter", kind: "permission", since: 4, task: 22),
+            s("t3", "claude-code", "blocked", "api", "Rate limiter", kind: "permission", message: "Bash: pnpm db:migrate --force", since: 4, task: 22),
             s("t7", "codex", "done", "web", "Checkout redesign", since: 2),
             s("t2", "claude-code", "working", "api", "Fix flaky auth tests", message: "Running pnpm test auth", since: 1, task: 38),
             s("t9", "claude-code", "working", "docs", "Migration guide", message: "Editing docs/migrate.md", since: 0, task: 6),

@@ -89,6 +89,48 @@ enum Peek {
         return cut(text, to: limit)
     }
 
+    /// What the agent is doing right now, as a short phrase ("Running pnpm
+    /// test", "Editing src/cart.ts"): its latest tool call on screen. Nil when
+    /// the screen shows none.
+    static func now(_ screen: String) -> String? {
+        let verbs: [String: String] = [
+            "Bash": "Running", "Update": "Editing", "Edit": "Editing", "MultiEdit": "Editing", "Write": "Writing",
+            "Read": "Reading", "Grep": "Searching", "Glob": "Searching", "Search": "Searching", "List": "Listing",
+            "Task": "Delegating", "Agent": "Delegating", "WebFetch": "Fetching", "WebSearch": "Searching the web",
+        ]
+        let codex: [String: String] = ["Ran": "Running", "Edited": "Editing", "Added": "Adding", "Read": "Reading",
+                                       "Explored": "Exploring", "Searched": "Searching", "Deleted": "Deleting"]
+        var sawSpinner = false
+        for line in lastOutput(screen, count: 60).reversed() {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if isTurnLine(t), t.hasSuffix(")") || t.contains("…") { sawSpinner = true }
+            // Newer Claude Code: a call in progress is a plain "Running hc read …" line
+            // (finished ones read "Ran 1 shell command").
+            if t.range(of: #"^(Running|Reading|Editing|Writing|Searching|Listing|Fetching|Delegating)\b"#,
+                       options: .regularExpression) != nil {
+                return cut(t.replacingOccurrences(of: #"(\s*\(.*\)|\s*·\s*[\dhms ]+)$"#, with: "", options: .regularExpression), to: 90)
+            }
+            // The agent's own message came after any earlier call: it is writing, not calling.
+            if t.hasPrefix("⏺ "), !isToolCall(t) { break }
+            if isToolCall(t), let open = t.firstIndex(of: "(") {
+                let name = String(t[..<open]).drop { !$0.isLetter }
+                var arg = String(t[t.index(after: open)...])
+                if arg.hasSuffix(")") { arg.removeLast() }
+                arg = arg.trimmingCharacters(in: .whitespaces)
+                let verb = verbs[String(name)] ?? "Using \(name)"
+                return arg.isEmpty ? verb : cut("\(verb) \(arg)", to: 90)
+            }
+            if t.hasPrefix("• ") {
+                let words = t.dropFirst(2).split(separator: " ", maxSplits: 1)
+                if let first = words.first, let verb = codex[String(first)] {
+                    let arg = words.count > 1 ? String(words[1]) : ""
+                    return arg.isEmpty ? verb : cut("\(verb) \(arg)", to: 90)
+                }
+            }
+        }
+        return sawSpinner ? "Thinking…" : nil
+    }
+
     /// Claude Code's line for a tool call: "⏺ Bash(pnpm test)", "⏺ Update(src/a.ts)".
     private static func isToolCall(_ t: String) -> Bool {
         t.range(of: #"^[⏺●]\s*\p{Lu}[\w.:-]*\("#, options: .regularExpression) != nil

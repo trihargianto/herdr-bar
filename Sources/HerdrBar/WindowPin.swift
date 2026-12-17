@@ -8,6 +8,8 @@ import SwiftUI
 struct PinWindowTop: NSViewRepresentable {
     /// Called when the popover opens or closes.
     var onVisible: (Bool) -> Void = { _ in }
+    /// Forces the window's appearance (a dark or light theme); nil follows the system.
+    var appearance: NSAppearance? = nil
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
@@ -17,6 +19,8 @@ struct PinWindowTop: NSViewRepresentable {
 
     func updateNSView(_ view: NSView, context: Context) {
         context.coordinator.onVisible = onVisible
+        let appearance = appearance
+        DispatchQueue.main.async { view.window?.appearance = appearance }
         if context.coordinator.window == nil {
             DispatchQueue.main.async { context.coordinator.attach(to: view.window) }
         }

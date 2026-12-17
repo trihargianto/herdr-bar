@@ -9,6 +9,16 @@ final class Store: ObservableObject {
     @Published private(set) var sessions: [Session] = []
     @Published private(set) var error: String?
     @Published private(set) var connected = false
+    /// True once a first list has arrived (or been set), so the popover can
+    /// tell "still connecting" from "nothing running".
+    @Published private(set) var hasLoaded = false
+    /// The agent's latest message per terminal, read from its screen for the
+    /// cards that show one (needs you, done). Filled by `loadMessage`.
+    @Published private(set) var messages: [String: String] = [:]
+    private var messageStamps: [String: Double] = [:]
+    /// What a working agent is doing right now, from its screen (see `Peek.now`).
+    @Published private(set) var now: [String: String] = [:]
+    private var nowReads: [String: Date] = [:]
     /// The command line tools that can't be found (`hc`, `herdr-app`).
     /// Non-empty means the app can't work at all: the popover shows setup help.
     @Published private(set) var missingTools: [String] = []
@@ -144,6 +154,7 @@ final class Store: ObservableObject {
                     ChangeTracker.shared.keep(Set(live.map(\.address)))
                     if self.loaded { self.notifyChanges(from: self.sessions, to: live) }
                     self.loaded = true
+                    self.hasLoaded = true
                     self.sessions = live
                     self.error = nil
                 case .failure(let e):
@@ -204,6 +215,7 @@ final class Store: ObservableObject {
         }
         self.missingTools = missingTools
         connected = true
+        hasLoaded = true
     }
 
     // MARK: Seen
@@ -450,6 +462,35 @@ final class Store: ObservableObject {
             while lines.last?.isEmpty == true { lines.removeLast() }
             return Array(lines.suffix(12))
         }.value
+    }
+
+    /// Reads the agent's latest message (see `Peek.summary`) once per status
+    /// change, and publishes it in `messages` for the cards.
+    func loadMessage(for s: Session) {
+        let stamp = Self.stamp(s)
+        guard s.isAgent, messageStamps[s.address] != stamp else { return }
+        messageStamps[s.address] = stamp
+        Task.detached {
+            guard let data = try? HC.run("hc", ["read", s.address]),
+                  let text = Peek.summary(String(decoding: data, as: UTF8.self)) else { return }
+            await MainActor.run { [weak self] in
+                if self?.messages[s.address] != text { self?.messages[s.address] = text }
+            }
+        }
+    }
+
+    /// Reads what a working agent is doing right now. Never more than once in
+    /// 5 s per agent, so several rows asking cost one read.
+    func loadNow(for s: Session) {
+        guard s.status == "working" else { return }
+        if let last = nowReads[s.address], Date().timeIntervalSince(last) < 5 { return }
+        nowReads[s.address] = Date()
+        Task.detached {
+            let text = (try? HC.run("hc", ["read", s.address])).flatMap { Peek.now(String(decoding: $0, as: UTF8.self)) }
+            await MainActor.run { [weak self] in
+                if self?.now[s.address] != text { self?.now[s.address] = text }
+            }
+        }
     }
 
     /// Sends text to an agent and presses Enter. hc refuses while the agent is

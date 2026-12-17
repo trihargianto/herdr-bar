@@ -26,7 +26,7 @@ $B --dump                                  # sessions as the app parses them
 $B --peek t3                               # what Peek shows for terminal t3
 $B --alert-preview t3                      # the Finished alert t3 would get now (changes vs HEAD, no duration), and whether it counts as watched
 $B --demo-alerts                           # post a Needs-you and a Finished alert about made-up agents (needs the .app bundle)
-$B --snapshot out.png [--expand] [--demo] [--demo-blocked] [--demo-missing]   # render the popover offscreen (dark mode, 2x); --demo-missing shows the setup screen
+$B --snapshot out.png [--expand] [--demo] [--demo-blocked] [--demo-missing]   # render the popover offscreen (dark mode, 2x); --demo-missing shows the setup screen, --demo-many a crowded list, --demo-empty none, --light the light appearance, --filter working|attention|done|idle a filtered list, --idle opens the Idle section, --expand opens the first agent's detail page
 $B --menu-icon out.png                     # menu bar silhouette, large
 $B --menu-label out.png "1! ✓2"            # whole menu bar label at 8x; the label is one template image (MenuIcon.label), never Image + Text
 HERDR_BAR_UPDATE_URL=file:///path/latest.json $B --self-update   # run the updater headless
@@ -65,7 +65,7 @@ Use `--demo` for any screenshot that will be shared, since it shows made-up agen
 
 **Peek (`Peek.swift`):** this is screen scraping of `hc read` output. It cuts off the agent's own UI: Agent's input box between `─` rules, and Codex's `›` prompt and footer. If an agent changes its TUI, this file is what breaks.
 
-**UI:** almost all of the UI is in `SessionsView.swift`. The `snapshotMode` environment key changes the rendering for `--snapshot`. `MenuIcon` builds a template image from Herdr's own icon at runtime. It uses the bundled `AppIcon.icns` from local builds, or the installed `/Applications/Herdr.app`; it never uses `HerdrBar.icns`.
+**UI:** `Design.swift` holds the tokens (`HB` spacing, radius, fonts, motion; `Tone` colors with a dark/light `ink` and `solid`; `Phase` and the `Session` helpers `phase`, `taskName`, `reason`). `Components.swift` has the marks (`StatusGlyph`, `ActivityRing`, `StateDonut`), buttons and `FitScroll`; `Cards.swift` has `AttentionCard`, `SessionRow` and the overview and section headers; `DetailView.swift` is the page a row opens; `SessionsView.swift` is the popover itself. Rows open the detail page, and Jump to agent is a hover action, a context-menu item and a button on the page. Blocked agents get Jump and Peek only, never a reply. `Store.loadMessage` fills `Store.messages` with the agent's latest message for cards. The `snapshotMode` environment key changes the rendering for `--snapshot`. `MenuIcon` builds a template image from Herdr's own icon at runtime. It uses the bundled `AppIcon.icns` from local builds, or the installed `/Applications/Herdr.app`; it never uses `HerdrBar.icns`.
 
 ## Icons and licensing
 
